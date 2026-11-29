@@ -1,0 +1,1003 @@
+/**
+ * OmessengeR 2.0 — API router (Deno Edge Function).
+ *
+ * Faithful, server-side port of the original api.php action surface. Every
+ * privileged operation is authorized here, using the service-role key held
+ * ONLY in Edge Function secrets. No privileged credential is ever sent to a
+ * browser. Response shape is unchanged: { ok, data, message, request_id }.
+ */
+import * as sb from './sb.ts';
+import * as jwt from './jwt.ts';
+import * as bc from './bcrypt.ts';
+import {
+  env, nowIso, enc, clean, convId, generateRecoveryPhrase, normalizePhrase,
+  newId, newRid, validRid, safeSearchTerm, CIPHER_RE, publicUser, rateLimit,
+  parseSize, apiResponse,
+} from './util.ts';
+
+const UPLOAD_HARD_CAP = 52428800; // 50 MB
+const DEFAULT_MAX = 10485760;
+const DEFAULT_MIMES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf', 'text/plain'];
+const VERSION = '2.0.0-github-pages';
+const bucket = () => env('FILE_STORAGE_BUCKET', 'omessenger-files');
+
+export interface ApiFile {
+  name: string;
+  type: string;
+  size: number;
+  bytes: Uint8Array;
+}
+export interface ApiContext {
+  body: any;
+  query: Record<string, string>;
+  rid: string;
+  file: ApiFile | null;
+  authHeader: string;
+  clientIp: string;
+}
+export interface BinaryResult {
+  binary: true;
+  bytes: Uint8Array;
+  headers: Record<string, string>;
+  status?: number;
+}
+
+class ApiStop extends Error {
+  response: Response;
+  constructor(response: Response) {
+    super('API stopped');
+    this.response = response;
+  }
+}
+
+const ok = (data: any, msg = '', status = 200, rid = '') => apiResponse(true, data, msg, status, rid);
+const fail = (msg: string, data: any = null, status = 200, rid = '') => apiResponse(false, data, msg, status, rid);
+
+function stageFail(ctx: ApiContext, stage: string, publicMessage: string, detail = '', status = 200): never {
+  console.error('[OM ' + ctx.rid + '] ' + stage + ' — ' + detail);
+  throw new ApiStop(fail(publicMessage, { stage }, status, ctx.rid));
+}
+
+function getBearer(ctx: ApiContext): string | null {
+  const a = String(ctx.authHeader || '');
+  if (/^bearer\s+/i.test(a)) return a.replace(/^bearer\s+/i, '').trim();
+  if (ctx.body && typeof ctx.body.token === 'string' && ctx.body.token) return ctx.body.token;
+  return null;
+}
+
+async function getUser(id: any): Promise<any | null> {
+  const [okRead, rows] = await sb.strictQuery('users', 'id=eq.' + enc(id) + '&select=*&limit=1');
+  return okRead && rows.length ? rows[0] : null;
+}
+
+function banned(user: any): string | null {
+  if (user.banned_permanent) return user.ban_reason || 'banned by an administrator';
+  if (user.banned_until && new Date(user.banned_until) > new Date()) return user.ban_reason || 'temporarily suspended';
+  return null;
+}
+
+async function requireAuth(ctx: ApiContext): Promise<any> {
+  const payload = await jwt.verify(getBearer(ctx));
+  if (!payload || !payload.sub) {
+    throw new ApiStop(fail('Not authenticated. Please log in again.', null, 200, ctx.rid));
+  }
+  const user = await getUser(payload.sub);
+  if (!user) throw new ApiStop(fail('Account not found.', null, 200, ctx.rid));
+  const ban = banned(user);
+  if (ban) throw new ApiStop(fail('Your account is banned: ' + ban, { banned: true }, 200, ctx.rid));
+  if ((Number(payload.tv) || 0) !== (Number(user.token_version) || 0)) {
+    throw new ApiStop(fail('Session was revoked. Please log in again.', null, 200, ctx.rid));
+  }
+  const deviceId = clean(ctx.body.device_id || '');
+  if (deviceId) {
+    const [, devs] = await sb.strictQuery('device_identity',
+      'device_id=eq.' + enc(deviceId) + '&user_id=eq.' + enc(user.id) + '&select=trust_status&limit=1');
+    if (devs.length && devs[0].trust_status === 'revoked') {
+      throw new ApiStop(fail('This device has been revoked.', { deviceRevoked: true }, 200, ctx.rid));
+    }
+  }
+  return user;
+}
+
+async function requireAdmin(ctx: ApiContext): Promise<any> {
+  const user = await requireAuth(ctx);
+  if (user.role !== 'admin') throw new ApiStop(fail('Admin access required.', null, 200, ctx.rid));
+  return user;
+}
+
+async function requireAdminOfGroup(ctx: ApiContext, gid: string): Promise<any> {
+  const user = await requireAuth(ctx);
+  if (!gid) throw new ApiStop(fail('Missing group id.', null, 200, ctx.rid));
+  const [, rows] = await sb.strictQuery('group_members',
+    'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=role&limit=1');
+  if (!rows.length || (user.role !== 'admin' && rows[0].role !== 'admin')) {
+    throw new ApiStop(fail('Only group admins can do this.', null, 200, ctx.rid));
+  }
+  return user;
+}
+
+async function hasAcceptedFollow(a: any, b: any): Promise<boolean> {
+  const [, rows] = await sb.strictQuery('follows',
+    'or=(and(follower_id.eq.' + enc(a) + ',following_id.eq.' + enc(b) + ',status.eq.accepted),' +
+    'and(follower_id.eq.' + enc(b) + ',following_id.eq.' + enc(a) + ',status.eq.accepted))&select=id&limit=1');
+  return rows.length > 0;
+}
+
+async function canMessage(a: any, b: any): Promise<boolean> {
+  if (!a || !b || a.id === b.id) return false;
+  if (a.role === 'admin' || b.role === 'admin') return true;
+  return hasAcceptedFollow(a.id, b.id);
+}
+
+async function logAudit(actor: any, target: any, action: string, details: any): Promise<void> {
+  await sb.insert('audit_logs', {
+    id: newId(), actor_id: actor, target_id: target || null, action,
+    details: details || null, created_at: nowIso(),
+  });
+}
+
+// ---------------- file helpers ----------------
+async function fileSettings(): Promise<any> {
+  const [okRead, rows] = await sb.strictQuery('om_file_settings', 'id=eq.1&select=*&limit=1');
+  const fallback = {
+    enabled: false, max_bytes: DEFAULT_MAX, allowed_mime_types: DEFAULT_MIMES,
+    configured: false, server_upload_limit_bytes: 0,
+  };
+  if (!okRead || !rows.length) return fallback;
+  const r = rows[0];
+  let m = r.allowed_mime_types;
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { m = []; } }
+  if (!Array.isArray(m)) m = [];
+  m = [...new Set(m.filter((x: any) => typeof x === 'string'))];
+  if (!m.length) m = DEFAULT_MIMES;
+  return {
+    enabled: !!r.enabled,
+    max_bytes: Math.max(1, Number(r.max_bytes) || DEFAULT_MAX),
+    allowed_mime_types: m,
+    configured: true,
+    server_upload_limit_bytes: 0,
+  };
+}
+
+async function fileUserAllowed(userId: string): Promise<boolean> {
+  const u = await getUser(userId);
+  return !!(u && u.file_sharing_allowed === true);
+}
+
+async function fileMemberAllowed(user: any, recipientId: string, groupId: string): Promise<boolean> {
+  if (recipientId) return recipientId !== user.id && hasAcceptedFollow(user.id, recipientId);
+  if (groupId) {
+    const [, rows] = await sb.strictQuery('group_members',
+      'group_id=eq.' + enc(groupId) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=user_id&limit=1');
+    return rows.length === 1;
+  }
+  return false;
+}
+
+async function authorizeAttachmentTarget(user: any, recipientId: string, groupId: string): Promise<boolean> {
+  if ((recipientId && groupId) || (!recipientId && !groupId)) return false;
+  return fileMemberAllowed(user, recipientId, groupId);
+}
+
+async function attachmentAccess(user: any, row: any): Promise<boolean> {
+  if (!row || !row.id || !row.sender_id || !row.conversation_id) return false;
+  if (row.group_id) {
+    if (row.conversation_id !== 'group_' + String(row.group_id)) return false;
+    const [, m] = await sb.strictQuery('group_members',
+      'group_id=eq.' + enc(row.group_id) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=user_id&limit=1');
+    return m.length === 1;
+  }
+  if (!row.recipient_id || row.sender_id === row.recipient_id) return false;
+  if (row.conversation_id !== convId(row.sender_id, row.recipient_id)) return false;
+  if (user.id !== row.sender_id && user.id !== row.recipient_id) return false;
+  return fileMemberAllowed(user, user.id === row.sender_id ? row.recipient_id : row.sender_id, '');
+}
+
+// ---------------- Google ----------------
+async function verifyGoogleToken(idToken: string): Promise<any | null> {
+  const clientId = env('GOOGLE_WEB_CLIENT_ID', '');
+  if (!clientId || !idToken) return null;
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken), {
+      signal: AbortSignal.timeout(10000),
+    });
+    const info = await res.json();
+    if (!res.ok || info.aud !== clientId) return null;
+    if (!/^https:\/\/accounts\.google\.com$/.test(info.iss || '')) return null;
+    if (info.email_verified !== true && info.email_verified !== 'true') return null;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------- router ----------------
+export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> {
+  const A = String(ctx.query.action || ctx.body.action || '');
+  const p = (k: string, d: any = '') => (ctx.body && ctx.body[k] !== undefined ? ctx.body[k] : d);
+
+  try {
+    // ---- public / diagnostics ----
+    if (A === 'health') {
+      const r = await sb.query('users', 'select=id&limit=1');
+      const dbOk = r.status >= 200 && r.status < 300;
+      const b = await sb.bucketInfo(bucket());
+      return ok({
+        status: dbOk ? 'ok' : 'degraded', db: dbOk, version: VERSION, time: nowIso(),
+        files: {
+          ready: dbOk && b.status >= 200 && b.status < 300,
+          settings_table: (await sb.query('om_file_settings', 'select=id&limit=1')).status < 400,
+          attachments_table: (await sb.query('om_file_attachments', 'select=id&limit=1')).status < 400,
+          private_bucket: b.status >= 200 && b.status < 300,
+          upload_limit_bytes: Math.min(UPLOAD_HARD_CAP, parseSize(env('UPLOAD_MAX_BYTES', '10485760'))),
+        },
+      }, '', dbOk ? 200 : 503, ctx.rid);
+    }
+
+    if (A === 'google_config') {
+      const clientId = env('GOOGLE_WEB_CLIENT_ID', '');
+      return ok({ enabled: !!clientId, client_id: clientId || null }, '', 200, ctx.rid);
+    }
+
+    if (A === 'realtime_info') {
+      await requireAuth(ctx);
+      // Supabase Realtime requires a Supabase Auth token. This deployment uses
+      // the compatible custom HS256 session, so browser Realtime stays OFF and
+      // the app's polling backstop delivers live updates. See SECURITY.md.
+      return ok({ enabled: false }, '', 200, ctx.rid);
+    }
+
+    // ---- auth ----
+    if (A === 'register') {
+      if (!rateLimit('register_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      if (env('REQUIRE_TERMS_ACCEPT', 'true') !== 'false' && p('accept_terms') !== 'yes') {
+        return fail('Please accept the Terms of Service and Privacy Policy to create an account.', null, 200, ctx.rid);
+      }
+      const username = clean(p('username'));
+      const email = clean(p('email'));
+      const password = String(p('password') || '');
+      if (username.length < 3 || username.length > 32) return fail('Username must be 3-32 characters.', null, 200, ctx.rid);
+      if (!/^[a-zA-Z0-9_.@]+$/.test(username)) return fail('Username can only contain letters, numbers, dot, underscore, @.', null, 200, ctx.rid);
+      if (password.length < 8) return fail('Password must be at least 8 characters.', null, 200, ctx.rid);
+      const lower = username.toLowerCase();
+      const [, existing] = await sb.strictQuery('users', 'username_lower=eq.' + enc(lower) + '&select=id&limit=1');
+      if (existing.length) return fail('That username is already taken.', null, 200, ctx.rid);
+      const adminName = env('ADMIN_USERNAME', 'om@admin').toLowerCase();
+      const adminEmail = env('ADMIN_EMAIL', '').toLowerCase();
+      if (lower === adminName && email.toLowerCase() !== adminEmail) return fail('This username is reserved.', null, 200, ctx.rid);
+      const [, adminExists] = await sb.strictQuery('users', 'role=eq.admin&select=id&limit=1');
+      if (lower === adminName && adminExists.length) return fail('The admin account has already been created.', null, 200, ctx.rid);
+      const phrase = generateRecoveryPhrase();
+      const row = {
+        id: newId(), username, username_lower: lower, email: email || null,
+        password_hash: await bc.hash(password, 10),
+        recovery_phrase_hash: await bc.hash(normalizePhrase(phrase), 10),
+        role: lower === adminName ? 'admin' : 'user',
+        display_name: username, about: '', avatar_url: '',
+        token_version: 0, file_sharing_allowed: true, auth_provider: 'password',
+        crypto_caps: null, public_key: null, last_seen: nowIso(), created_at: nowIso(),
+      };
+      const [written, inserted] = await sb.strictInsert('users', row);
+      if (!written) return fail('Registration failed. Please try again.', null, 200, ctx.rid);
+      await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'password' });
+      const token = await jwt.sign({ sub: row.id, username, role: row.role }, 0);
+      return ok({ user: publicUser(inserted[0]), token, recovery_phrase: phrase }, 'Account created.', 200, ctx.rid);
+    }
+
+    if (A === 'login') {
+      if (!rateLimit('login_' + ctx.clientIp, 8, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      const username = clean(p('username')).toLowerCase();
+      const password = String(p('password') || '');
+      if (!rateLimit('loginu_' + username, 20, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      const [, rows] = await sb.strictQuery('users', 'username_lower=eq.' + enc(username) + '&select=*&limit=1');
+      const candidate = rows[0] || { password_hash: '$2a$10$8kgaQbp4K0dtoRQg9R457OcNx7P.qB7Q28O4UR2gjVU8s37q9WJ1e' };
+      const matched = await bc.compare(password, candidate.password_hash || '');
+      if (!rows.length || !matched) return fail('Invalid username or password.', null, 200, ctx.rid);
+      const user = rows[0];
+      const ban = banned(user);
+      if (ban) return fail('Your account is banned: ' + ban, { banned: true }, 200, ctx.rid);
+      await sb.update('users', 'id=eq.' + enc(user.id), { last_seen: nowIso() });
+      const token = await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0);
+      return ok({ user: publicUser(user), token }, 'Welcome back.', 200, ctx.rid);
+    }
+
+    if (A === 'refresh' || A === 'me') {
+      const user = await requireAuth(ctx);
+      const token = A === 'refresh'
+        ? await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0)
+        : undefined;
+      return ok(A === 'refresh' ? { token, user: publicUser(user) } : { user: publicUser(user) }, '', 200, ctx.rid);
+    }
+
+    if (A === 'recover') {
+      if (!rateLimit('recover_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
+      const username = clean(p('username')).toLowerCase();
+      const phrase = String(p('recovery_phrase') || '');
+      const newPassword = String(p('new_password') || '');
+      if (newPassword.length < 8) return fail('New password must be at least 8 characters.', null, 200, ctx.rid);
+      const [, rows] = await sb.strictQuery('users', 'username_lower=eq.' + enc(username) + '&select=*&limit=1');
+      if (!rows.length || !(await bc.compare(normalizePhrase(phrase), rows[0].recovery_phrase_hash || ''))) {
+        return fail('Invalid username or recovery phrase.', null, 200, ctx.rid);
+      }
+      const user = rows[0];
+      const newTv = (Number(user.token_version) || 0) + 1;
+      await sb.update('users', 'id=eq.' + enc(user.id), {
+        password_hash: await bc.hash(newPassword, 10), token_version: newTv,
+      });
+      await logAudit(user.id, user.id, 'account_recovered', { method: 'recovery_phrase' });
+      return ok(null, 'Password updated. All other sessions have been signed out. You can log in now.', 200, ctx.rid);
+    }
+
+    if (A === 'logout' || A === 'logout_all') {
+      const user = await requireAuth(ctx);
+      if (A === 'logout_all') {
+        await sb.update('users', 'id=eq.' + enc(user.id), { token_version: (Number(user.token_version) || 0) + 1 });
+      }
+      return ok(null, 'Logged out.', 200, ctx.rid);
+    }
+
+    if (A === 'google_auth') {
+      if (!rateLimit('google_auth_' + ctx.clientIp, 12, 900)) return fail('Too many Google sign-in attempts. Try again later.', null, 200, ctx.rid);
+      const idToken = String(p('credential') || p('id_token') || '');
+      if (!env('GOOGLE_WEB_CLIENT_ID', '')) return fail('Google sign-in is not configured.', null, 200, ctx.rid);
+      const info = await verifyGoogleToken(idToken);
+      if (!info) return fail('Google token could not be verified.', null, 200, ctx.rid);
+      const [, rows] = await sb.strictQuery('users', 'google_sub=eq.' + enc(String(info.sub)) + '&select=*&limit=1');
+      if (rows.length) {
+        const user = rows[0];
+        const ban = banned(user);
+        if (ban) return fail('Your account is banned: ' + ban, { banned: true }, 200, ctx.rid);
+        await sb.update('users', 'id=eq.' + enc(user.id), { last_seen: nowIso() });
+        const token = await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0);
+        return ok({ status: 'signed_in', token, user: publicUser(user) }, 'Welcome back.', 200, ctx.rid);
+      }
+      const onboarding = await jwt.sign({
+        purpose: 'google_onboarding',
+        google_sub: String(info.sub),
+        email: String(info.email || '').toLowerCase(),
+        name: clean(String(info.name || '')),
+        picture: /^https:\/\//.test(String(info.picture || '')) ? String(info.picture) : null,
+      }, 0, 600);
+      return ok({
+        status: 'needs_onboarding', onboarding_token: onboarding,
+        profile: {
+          email: String(info.email || '').toLowerCase(),
+          name: clean(String(info.name || '')),
+          picture: /^https:\/\//.test(String(info.picture || '')) ? String(info.picture) : null,
+        },
+      }, 'Finish setting up your OMESSENGER account.', 200, ctx.rid);
+    }
+
+    if (A === 'google_complete') {
+      if (!rateLimit('google_complete_' + ctx.clientIp, 8, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
+      const onboarding = await jwt.verify(p('onboarding_token'));
+      if (!onboarding || onboarding.purpose !== 'google_onboarding' || !onboarding.google_sub) {
+        return fail('Google onboarding session expired. Start again.', null, 200, ctx.rid);
+      }
+      if (env('REQUIRE_TERMS_ACCEPT', 'true') !== 'false' && p('accept_terms') !== 'yes') {
+        return fail('Please accept the Terms of Service and Privacy Policy.', null, 200, ctx.rid);
+      }
+      const username = clean(p('username'));
+      if (!/^[a-zA-Z0-9_.@]{3,32}$/.test(username)) return fail('Username must be 3-32 characters and use only letters, numbers, dot, underscore, or @.', null, 200, ctx.rid);
+      const [, byName] = await sb.strictQuery('users', 'username_lower=eq.' + enc(username.toLowerCase()) + '&select=id&limit=1');
+      if (byName.length) return fail('That username is already taken.', null, 200, ctx.rid);
+      const [, bySub] = await sb.strictQuery('users', 'google_sub=eq.' + enc(String(onboarding.google_sub)) + '&select=id&limit=1');
+      if (bySub.length) return fail('This Google account is already linked. Try signing in again.', null, 200, ctx.rid);
+      const phrase = generateRecoveryPhrase();
+      const row = {
+        id: newId(), username, username_lower: username.toLowerCase(),
+        email: clean(onboarding.email) || null,
+        password_hash: null,
+        recovery_phrase_hash: await bc.hash(normalizePhrase(phrase), 10),
+        role: 'user', display_name: clean(p('display_name')) || onboarding.name || username,
+        about: '', avatar_url: onboarding.picture || '', google_sub: String(onboarding.google_sub),
+        auth_provider: 'google', token_version: 0, file_sharing_allowed: true,
+        created_at: nowIso(), last_seen: nowIso(),
+      };
+      const [written, inserted] = await sb.strictInsert('users', row);
+      if (!written) return fail('Could not create the Google-linked account.', null, 200, ctx.rid);
+      await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'google' });
+      const token = await jwt.sign({ sub: row.id, username, role: 'user' }, 0);
+      return ok({ status: 'created', token, user: publicUser(inserted[0]), recovery_phrase: phrase }, 'Account created. Save your recovery phrase.', 200, ctx.rid);
+    }
+
+    // ---- profile / devices ----
+    if (A === 'update_profile') {
+      const user = await requireAuth(ctx);
+      const patch: any = {};
+      for (const [k, f] of [['display_name', 'display_name'], ['about', 'about'], ['avatar_url', 'avatar_url']]) {
+        if (ctx.body[k] !== undefined) patch[f] = clean(ctx.body[k]);
+      }
+      if (!Object.keys(patch).length) return fail('Nothing to update.', null, 200, ctx.rid);
+      await sb.update('users', 'id=eq.' + enc(user.id), patch);
+      return ok(null, 'Profile updated.', 200, ctx.rid);
+    }
+
+    if (A === 'user_get') {
+      await requireAuth(ctx);
+      const user = await getUser(clean(p('target_id')));
+      return user ? ok({ user: publicUser(user) }, '', 200, ctx.rid) : fail('User not found.', null, 200, ctx.rid);
+    }
+
+    if (A === 'set_public_key' || A === 'set_crypto_caps' || A === 'set_fcm_token' || A === 'set_push_topic') {
+      const user = await requireAuth(ctx);
+      const field = A === 'set_public_key' ? 'public_key'
+        : A === 'set_crypto_caps' ? 'crypto_caps'
+        : A === 'set_fcm_token' ? 'fcm_token' : 'push_topic';
+      let value = ctx.body[field] !== undefined ? ctx.body[field] : clean(p('value'));
+      if (A === 'set_crypto_caps' && !/^[a-z0-9,]{0,32}$/.test(String(value))) {
+        return fail('Invalid capabilities.', null, 200, ctx.rid);
+      }
+      if (typeof value === 'string') value = value.slice(0, 2000);
+      await sb.update('users', 'id=eq.' + enc(user.id), { [field]: value });
+      return ok(null, 'Saved.', 200, ctx.rid);
+    }
+
+    if (A === 'device_register') {
+      const user = await requireAuth(ctx);
+      const deviceId = clean(p('device_id'));
+      if (!deviceId) return fail('Missing device id.', null, 200, ctx.rid);
+      const [, rows] = await sb.strictQuery('device_identity', 'device_id=eq.' + enc(deviceId) + '&select=id&limit=1');
+      if (rows.length) {
+        await sb.update('device_identity', 'device_id=eq.' + enc(deviceId), { user_id: user.id, last_seen: nowIso() });
+      } else {
+        await sb.insert('device_identity', {
+          id: newId(), device_id: deviceId, user_id: user.id,
+          trust_status: 'unknown', platform: clean(p('platform')),
+          device_name: clean(p('device_name')), created_at: nowIso(), last_seen: nowIso(),
+        });
+      }
+      return ok({ trust_status: 'unknown' }, '', 200, ctx.rid);
+    }
+
+    if (A === 'device_trust_status' || A === 'device_list') {
+      const user = await requireAuth(ctx);
+      if (A === 'device_trust_status') {
+        const [, rows] = await sb.strictQuery('device_identity',
+          'device_id=eq.' + enc(clean(p('device_id'))) + '&user_id=eq.' + enc(user.id) + '&select=trust_status&limit=1');
+        return ok({ trust_status: (rows[0] && rows[0].trust_status) || 'unknown' }, '', 200, ctx.rid);
+      }
+      const r = await sb.query('device_identity',
+        'user_id=eq.' + enc(user.id) + '&select=device_id,device_name,platform,trust_status,created_at,last_seen&order=last_seen.desc');
+      return ok({ devices: r.data || [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'device_revoke') {
+      const user = await requireAuth(ctx);
+      await sb.update('device_identity',
+        'device_id=eq.' + enc(clean(p('device_id'))) + '&user_id=eq.' + enc(user.id),
+        { trust_status: 'revoked', revoked_at: nowIso() });
+      return ok(null, 'Device revoked.', 200, ctx.rid);
+    }
+
+    // ---- social ----
+    if (A === 'users_search') {
+      const user = await requireAuth(ctx);
+      if (!rateLimit('search_' + user.id, 30, 60)) return fail('Too many searches. Please wait a moment.', null, 200, ctx.rid);
+      const q = safeSearchTerm(p('q'));
+      if (!q) return ok({ users: [] }, '', 200, ctx.rid);
+      const r = await sb.query('users', 'username_lower=ilike.*' + enc(q) + '*&select=*&limit=20');
+      const rows = (Array.isArray(r.data) ? r.data : []).filter((x: any) => x.id !== user.id);
+      // Only public profile fields are returned.
+      return ok({ users: rows.map(publicUser) }, '', 200, ctx.rid);
+    }
+
+    if (A === 'follow_request') {
+      const user = await requireAuth(ctx);
+      const targetId = clean(p('target_id'));
+      if (!targetId || targetId === user.id) return fail('Invalid target user.', null, 200, ctx.rid);
+      const target = await getUser(targetId);
+      if (!target) return fail('User not found.', null, 200, ctx.rid);
+      const [, existing] = await sb.strictQuery('follows',
+        'follower_id=eq.' + enc(user.id) + '&following_id=eq.' + enc(targetId) + '&select=*&limit=1');
+      if (existing.length) return ok({ status: existing[0].status }, 'Request already exists.', 200, ctx.rid);
+      const [written] = await sb.strictInsert('follows', {
+        id: newId(), follower_id: user.id, following_id: targetId,
+        status: 'pending', created_at: nowIso(),
+      });
+      if (!written) return fail('Could not send follow request.', null, 200, ctx.rid);
+      return ok({ status: 'pending' }, 'Follow request sent.', 200, ctx.rid);
+    }
+
+    if (A === 'follow_respond') {
+      const user = await requireAuth(ctx);
+      const decision = clean(p('decision'));
+      if (!['accept', 'reject'].includes(decision)) return fail('Invalid decision.', null, 200, ctx.rid);
+      const [, rows] = await sb.strictQuery('follows', 'id=eq.' + enc(clean(p('follow_id'))) + '&select=*&limit=1');
+      if (!rows.length || rows[0].following_id !== user.id) return fail('Not your request to respond to.', null, 200, ctx.rid);
+      const status = decision === 'accept' ? 'accepted' : 'rejected';
+      await sb.update('follows', 'id=eq.' + enc(rows[0].id), { status, responded_at: nowIso() });
+      return ok({ status }, decision === 'accept' ? 'Follow request accepted.' : 'Follow request rejected.', 200, ctx.rid);
+    }
+
+    if (A === 'unfollow') {
+      const user = await requireAuth(ctx);
+      await sb.remove('follows', 'follower_id=eq.' + enc(user.id) + '&following_id=eq.' + enc(clean(p('target_id'))));
+      return ok(null, 'Unfollowed.', 200, ctx.rid);
+    }
+
+    if (A === 'follow_list') {
+      const user = await requireAuth(ctx);
+      const kind = clean(p('kind', 'incoming'));
+      const field = (kind === 'incoming' || kind === 'followers') ? 'following_id' : 'follower_id';
+      const status = (kind === 'incoming' || kind === 'outgoing') ? 'pending' : 'accepted';
+      const r = await sb.query('follows', field + '=eq.' + enc(user.id) + '&status=eq.' + status + '&select=*&order=created_at.desc');
+      const items: any[] = [];
+      for (const row of (Array.isArray(r.data) ? r.data : [])) {
+        const otherId = (kind === 'incoming' || kind === 'followers') ? row.follower_id : row.following_id;
+        items.push({
+          follow_id: row.id, status: row.status, created_at: row.created_at,
+          user: publicUser(await getUser(otherId)),
+        });
+      }
+      return ok({ items }, '', 200, ctx.rid);
+    }
+
+    // ---- conversations / messages ----
+    if (A === 'conversations_list') {
+      const user = await requireAuth(ctx);
+      const r = await sb.query('messages',
+        'or=(sender_id.eq.' + enc(user.id) + ',recipient_id.eq.' + enc(user.id) + ')&select=*&order=created_at.desc&limit=500');
+      const last = new Map<string, any>();
+      for (const m of (Array.isArray(r.data) ? r.data : [])) {
+        const other = m.sender_id === user.id ? m.recipient_id : m.sender_id;
+        if (!last.has(other)) last.set(other, m);
+      }
+      const out: any[] = [];
+      for (const [otherId, msg] of last) {
+        const other = await getUser(otherId);
+        if (!other) continue;
+        const unread = await sb.query('messages',
+          'sender_id=eq.' + enc(otherId) + '&recipient_id=eq.' + enc(user.id) + '&read_at=is.null&select=id');
+        out.push({
+          user: publicUser(other), last_message: msg,
+          unread_count: Array.isArray(unread.data) ? unread.data.length : 0,
+        });
+      }
+      return ok({ conversations: out }, '', 200, ctx.rid);
+    }
+
+    if (A === 'message_send') {
+      const user = await requireAuth(ctx);
+      if (!rateLimit('msg_' + user.id, 30, 60)) return fail('You are sending messages too fast.', null, 200, ctx.rid);
+      const recipientId = clean(p('recipient_id'));
+      const ciphertext = String(p('ciphertext') || '');
+      if (!recipientId || !ciphertext) return fail('Missing recipient or content.', null, 200, ctx.rid);
+      if (!CIPHER_RE.test(ciphertext) || ciphertext.length > 100000) return fail('Invalid message payload.', null, 200, ctx.rid);
+      const recipient = await getUser(recipientId);
+      if (!recipient) return fail('Recipient not found.', null, 200, ctx.rid);
+      if (!await canMessage(user, recipient)) {
+        return fail('You need an accepted follow connection before you can message this user.', null, 200, ctx.rid);
+      }
+      const msgType = /^[a-z_]{1,32}$/.test(String(p('msg_type', 'text'))) ? p('msg_type', 'text') : 'text';
+      const row = {
+        id: newId(), conversation_id: convId(user.id, recipientId),
+        sender_id: user.id, recipient_id: recipientId, ciphertext, msg_type: msgType,
+        reply_to: p('reply_to') || null, delivered_at: nowIso(), created_at: nowIso(),
+      };
+      const [written, inserted] = await sb.strictInsert('messages', row);
+      if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
+      return ok({ message: inserted[0] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'message_list') {
+      const user = await requireAuth(ctx);
+      const other = clean(p('with_id'));
+      const limit = Math.min(200, Math.max(1, Number(p('limit', 50)) || 50));
+      const r = await sb.query('messages',
+        'conversation_id=eq.' + enc(convId(user.id, other)) + '&select=*&order=created_at.asc&limit=' + limit);
+      return ok({ messages: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'message_read') {
+      const user = await requireAuth(ctx);
+      await sb.update('messages',
+        'sender_id=eq.' + enc(clean(p('with_id'))) + '&recipient_id=eq.' + enc(user.id) + '&read_at=is.null',
+        { read_at: nowIso() });
+      return ok(null, '', 200, ctx.rid);
+    }
+
+    if (A === 'message_edit' || A === 'message_delete') {
+      const user = await requireAuth(ctx);
+      const [, rows] = await sb.strictQuery('messages', 'id=eq.' + enc(clean(p('message_id'))) + '&select=*&limit=1');
+      if (!rows.length || rows[0].sender_id !== user.id) return fail('Message not found.', null, 200, ctx.rid);
+      if (A === 'message_edit') {
+        const ct = String(p('ciphertext') || '');
+        if (!CIPHER_RE.test(ct)) return fail('Invalid message payload.', null, 200, ctx.rid);
+        await sb.update('messages', 'id=eq.' + enc(rows[0].id), { ciphertext: ct, edited_at: nowIso() });
+      } else {
+        const patch = p('mode') === 'everyone'
+          ? { deleted_for_everyone: true, ciphertext: '' }
+          : { deleted_for_sender: true, ciphertext: '' };
+        await sb.update('messages', 'id=eq.' + enc(rows[0].id), patch);
+      }
+      return ok(null, 'Updated.', 200, ctx.rid);
+    }
+
+    if (A === 'typing_ping') {
+      const user = await requireAuth(ctx);
+      const cid = convId(user.id, clean(p('with_id')));
+      const [, rows] = await sb.strictQuery('typing_indicators',
+        'conversation_id=eq.' + enc(cid) + '&user_id=eq.' + enc(user.id) + '&select=conversation_id&limit=1');
+      if (rows.length) {
+        await sb.update('typing_indicators',
+          'conversation_id=eq.' + enc(cid) + '&user_id=eq.' + enc(user.id), { updated_at: nowIso() });
+      } else {
+        await sb.insert('typing_indicators', { id: newId(), conversation_id: cid, user_id: user.id, updated_at: nowIso() });
+      }
+      return ok(null, '', 200, ctx.rid);
+    }
+
+    if (A === 'typing_get') {
+      const user = await requireAuth(ctx);
+      const [, rows] = await sb.strictQuery('typing_indicators',
+        'conversation_id=eq.' + enc(convId(user.id, clean(p('with_id')))) +
+        '&user_id=eq.' + enc(clean(p('with_id'))) + '&select=updated_at&limit=1');
+      const typing = !!(rows.length && Date.now() - new Date(rows[0].updated_at).getTime() < 6000);
+      return ok({ typing }, '', 200, ctx.rid);
+    }
+
+    if (A === 'broadcasts_get') {
+      await requireAuth(ctx);
+      const r = await sb.query('broadcasts', 'select=*&order=created_at.desc&limit=10');
+      return ok({ broadcasts: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'heartbeat') {
+      await requireAuth(ctx);
+      return ok({ ok: true, time: nowIso() }, '', 200, ctx.rid);
+    }
+
+    if (A === 'call_poll') {
+      await requireAuth(ctx);
+      // Call signalling is not part of this release; an empty, honest result
+      // keeps the client poller healthy without inventing call state.
+      return ok({ calls: [], supported: false }, '', 200, ctx.rid);
+    }
+
+    // ---- files ----
+    if (A === 'file_settings') {
+      await requireAuth(ctx);
+      const s = await fileSettings();
+      s.server_upload_limit_bytes = Math.min(UPLOAD_HARD_CAP, parseSize(env('UPLOAD_MAX_BYTES', '10485760')));
+      return ok({ settings: s }, '', 200, ctx.rid);
+    }
+
+    if (A === 'file_upload') {
+      const user = await requireAuth(ctx);
+      const settings = await fileSettings();
+      if (!settings.enabled) stageFail(ctx, 'disabled', 'File sharing is disabled by the administrator.');
+      if (!await fileUserAllowed(user.id)) stageFail(ctx, 'permission', 'File sharing is not enabled for this account.');
+      const recipientId = clean(p('recipient_id'));
+      const groupId = clean(p('group_id'));
+      if (!await authorizeAttachmentTarget(user, recipientId, groupId)) {
+        stageFail(ctx, 'authorization', 'You are not authorized for this conversation.');
+      }
+      if (!ctx.file) stageFail(ctx, 'no_file', 'The server did not receive a file.');
+      const f = ctx.file;
+      if (!f.size) stageFail(ctx, 'empty_file', 'That file is empty.');
+      const phpLimit = Math.min(UPLOAD_HARD_CAP, parseSize(env('UPLOAD_MAX_BYTES', '10485760')));
+      const max = Math.min(settings.max_bytes, phpLimit);
+      if (f.size > max) {
+        stageFail(ctx, 'size', 'That file is too large. The maximum is ' + (max / 1048576).toFixed(1) + ' MB.', 'size=' + f.size);
+      }
+      const aliases: Record<string, string> = {
+        'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg', 'image/x-png': 'image/png',
+        'application/octet-stream': '',
+      };
+      let mime = String(f.type || '').toLowerCase();
+      if (aliases[mime] !== undefined) mime = aliases[mime];
+      if (!mime || !settings.allowed_mime_types.includes(mime)) {
+        stageFail(ctx, 'mime', 'This file type is not allowed. Allowed: ' + settings.allowed_mime_types.join(', '));
+      }
+      const id = newId().replace(/-/g, '').slice(0, 32);
+      const path = new Date().toISOString().slice(0, 10).replace(/-/g, '/') + '/' + id;
+      const up = await sb.storageUpload(bucket(), path, f.bytes, mime);
+      if (up.status < 200 || up.status >= 300) {
+        stageFail(ctx, 'storage', up.status === 404
+          ? 'Private storage is not ready. Apply the file-sharing migration.'
+          : 'Private storage upload failed.', 'http=' + up.status + ' ' + up.error);
+      }
+      const row = {
+        id,
+        conversation_id: groupId ? 'group_' + groupId : convId(user.id, recipientId),
+        sender_id: user.id, recipient_id: recipientId || null, group_id: groupId || null,
+        storage_path: path,
+        original_name: String(f.name || 'file').replace(/[^\w.\- ]/g, '_').slice(0, 180),
+        mime_type: mime, byte_size: f.size, created_at: nowIso(),
+      };
+      const [written, inserted] = await sb.strictInsert('om_file_attachments', row);
+      if (!written) {
+        await sb.storageDelete(bucket(), path);
+        stageFail(ctx, 'metadata', 'Attachment metadata could not be saved.');
+      }
+      return ok({ attachment: inserted[0] }, 'File uploaded.', 200, ctx.rid);
+    }
+
+    if (A === 'file_list') {
+      const user = await requireAuth(ctx);
+      const settings = await fileSettings();
+      if (!settings.enabled) return fail('File sharing is disabled by the administrator.', null, 200, ctx.rid);
+      if (!await fileUserAllowed(user.id)) return fail('File sharing is not enabled for this account.', null, 200, ctx.rid);
+      const recipientId = clean(p('with_id'));
+      const groupId = clean(p('group_id'));
+      if (!await authorizeAttachmentTarget(user, recipientId, groupId)) return fail('Not authorized.', null, 200, ctx.rid);
+      const q = groupId
+        ? 'group_id=eq.' + enc(groupId)
+        : 'conversation_id=eq.' + enc(convId(user.id, recipientId));
+      const r = await sb.query('om_file_attachments',
+        q + '&select=id,conversation_id,sender_id,recipient_id,group_id,original_name,mime_type,byte_size,created_at&order=created_at.asc&limit=100');
+      if (r.status >= 400) return fail('Attachment metadata is temporarily unavailable.', null, 200, ctx.rid);
+      return ok({ attachments: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'file_download' || A === 'file_download_stream') {
+      const user = await requireAuth(ctx);
+      const [, rows] = await sb.strictQuery('om_file_attachments',
+        'id=eq.' + enc(clean(p('attachment_id'))) + '&select=*&limit=1');
+      if (!rows.length || !await attachmentAccess(user, rows[0])) {
+        if (A === 'file_download') return fail('Attachment not found or not authorized.', null, 200, ctx.rid);
+        throw new ApiStop(new Response(null, { status: 404 }));
+      }
+      const a = rows[0];
+      if (A === 'file_download') {
+        return ok({
+          name: a.original_name, mime_type: a.mime_type, byte_size: a.byte_size,
+          stream_action: 'file_download_stream',
+        }, '', 200, ctx.rid);
+      }
+      const dl = await sb.storageDownload(bucket(), a.storage_path);
+      if (dl.status < 200 || !dl.bytes) throw new ApiStop(new Response(null, { status: 404 }));
+      const mime = String(a.mime_type || 'application/octet-stream').replace(/[^A-Za-z0-9.\/_-]/g, '');
+      const name = String(a.original_name).replace(/["\r\n]/g, '_');
+      return {
+        binary: true, bytes: dl.bytes, status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(dl.bytes.length),
+          'Content-Disposition': 'attachment; filename="' + name + '"',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Request-ID': ctx.rid,
+          'Cache-Control': 'no-store',
+        },
+      };
+    }
+
+    // ---- admin ----
+    if (A === 'admin_file_settings') {
+      const admin = await requireAdmin(ctx);
+      const patch: any = { updated_by: admin.id, updated_at: nowIso() };
+      if (ctx.body.enabled !== undefined) patch.enabled = !!ctx.body.enabled;
+      if (Number(p('max_bytes')) > 0) patch.max_bytes = Math.min(UPLOAD_HARD_CAP, Number(p('max_bytes')));
+      if (Array.isArray(ctx.body.allowed_mime_types)) {
+        patch.allowed_mime_types = [...new Set(ctx.body.allowed_mime_types.filter((x: any) => typeof x === 'string'))];
+      }
+      const [, existing] = await sb.strictQuery('om_file_settings', 'id=eq.1&select=id&limit=1');
+      const written = existing.length
+        ? (await sb.strictUpdate('om_file_settings', 'id=eq.1', patch))[0]
+        : (await sb.strictInsert('om_file_settings', Object.assign({
+          id: 1, enabled: false, max_bytes: DEFAULT_MAX, allowed_mime_types: DEFAULT_MIMES,
+        }, patch)))[0];
+      if (!written) return fail('File settings were not persisted.', null, 200, ctx.rid);
+      await logAudit(admin.id, null, 'file_settings_changed', patch);
+      return ok({ settings: await fileSettings() }, 'File-sharing settings updated.', 200, ctx.rid);
+    }
+
+    if (A === 'admin_file_user_permission') {
+      const admin = await requireAdmin(ctx);
+      const targetId = clean(p('target_id'));
+      const allowed = ctx.body.allowed === true || ctx.body.allowed === 'true' || ctx.body.allowed === 1 || ctx.body.allowed === '1';
+      if (!targetId || targetId === admin.id) return fail('Invalid user permission request.', null, 200, ctx.rid);
+      const target = await getUser(targetId);
+      if (!target) return fail('User not found.', null, 200, ctx.rid);
+      if (target.role === 'admin') return fail('Admin file permission cannot be changed here.', null, 200, ctx.rid);
+      const [written, rows] = await sb.strictUpdate('users', 'id=eq.' + enc(targetId), { file_sharing_allowed: allowed });
+      if (!written || rows.length !== 1 || rows[0].file_sharing_allowed !== allowed) {
+        return fail('Permission update was not persisted.', null, 200, ctx.rid);
+      }
+      await logAudit(admin.id, targetId, 'file_sharing_permission_changed', { allowed });
+      return ok({ allowed }, 'User file-sharing permission updated.', 200, ctx.rid);
+    }
+
+    if (A === 'admin_stats' || A === 'admin_users' || A === 'admin_audit_log') {
+      await requireAdmin(ctx);
+      if (A === 'admin_stats') {
+        const [users, messages, reports] = await Promise.all([
+          sb.query('users', 'select=id,banned_permanent,banned_until'),
+          sb.query('messages', 'select=id'),
+          sb.query('reports', 'status=eq.open&select=id'),
+        ]);
+        return ok({
+          stats: {
+            users: (users.data || []).length,
+            messages: (messages.data || []).length,
+            open_reports: (reports.data || []).length,
+          },
+        }, '', 200, ctx.rid);
+      }
+      if (A === 'admin_users') {
+        const r = await sb.query('users', 'select=*&order=created_at.desc&limit=200');
+        const users = (Array.isArray(r.data) ? r.data : []).map((u: any) => Object.assign(publicUser(u), {
+          email: u.email || '', banned_permanent: !!u.banned_permanent,
+          banned_until: u.banned_until || null, ban_reason: u.ban_reason || null,
+        }));
+        return ok({ users }, '', 200, ctx.rid);
+      }
+      const r = await sb.query('audit_logs', 'select=*&order=created_at.desc&limit=100');
+      return ok({ logs: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'admin_ban' || A === 'admin_unban' || A === 'admin_delete_user') {
+      const admin = await requireAdmin(ctx);
+      const targetId = clean(p('target_id'));
+      if (!targetId || targetId === admin.id) return fail('Invalid target.', null, 200, ctx.rid);
+      if (A === 'admin_ban') {
+        await sb.update('users', 'id=eq.' + enc(targetId), {
+          banned_permanent: true, ban_reason: clean(p('reason')) || 'banned by admin',
+          token_version: Math.floor(Math.random() * 1e9),
+        });
+      } else if (A === 'admin_unban') {
+        await sb.update('users', 'id=eq.' + enc(targetId), {
+          banned_permanent: false, banned_until: null, ban_reason: null,
+        });
+      } else {
+        await sb.remove('users', 'id=eq.' + enc(targetId));
+      }
+      await logAudit(admin.id, targetId, A, { reason: clean(p('reason')) || null });
+      return ok(null, 'Done.', 200, ctx.rid);
+    }
+
+    if (A === 'admin_broadcast') {
+      const admin = await requireAdmin(ctx);
+      const [written] = await sb.strictInsert('broadcasts', {
+        id: newId(), admin_id: admin.id, text: clean(p('text')), created_at: nowIso(),
+      });
+      return written ? ok(null, 'Broadcast sent.', 200, ctx.rid) : fail('Could not save broadcast.', null, 200, ctx.rid);
+    }
+
+    if (A === 'admin_device_list' || A === 'admin_device_set_trust') {
+      await requireAdmin(ctx);
+      if (A === 'admin_device_list') {
+        const r = await sb.query('device_identity', 'select=device_id,user_id,device_name,platform,trust_status,created_at,last_seen&order=created_at.desc&limit=200');
+        return ok({ devices: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+      }
+      const status = clean(p('trust_status'));
+      if (!['trusted', 'untrusted', 'revoked', 'unknown'].includes(status)) return fail('Invalid trust status.', null, 200, ctx.rid);
+      await sb.update('device_identity', 'device_id=eq.' + enc(clean(p('device_id'))), { trust_status: status });
+      return ok(null, 'Updated.', 200, ctx.rid);
+    }
+
+    // ---- groups ----
+    if (A === 'group_create') {
+      const user = await requireAuth(ctx);
+      const name = clean(p('name'));
+      if (!name) return fail('Missing group name.', null, 200, ctx.rid);
+      const gid = newId();
+      const [written] = await sb.strictInsert('groups', {
+        id: gid, name, creator_id: user.id, status: 'active',
+        announce_only: !!ctx.body.announce_only, created_at: nowIso(),
+      });
+      if (!written) return fail('Could not create group.', null, 200, ctx.rid);
+      await sb.insert('group_members', {
+        id: newId(), group_id: gid, user_id: user.id,
+        role: 'admin', status: 'active', joined_at: nowIso(),
+      });
+      return ok({
+        group: {
+          groupId: gid, id: gid, name, announceOnly: !!ctx.body.announce_only, members: [user.id],
+        },
+      }, 'Group created.', 200, ctx.rid);
+    }
+
+    if (A === 'group_list') {
+      const user = await requireAuth(ctx);
+      const m = await sb.query('group_members', 'user_id=eq.' + enc(user.id) + '&status=eq.active&select=group_id');
+      const ids = (Array.isArray(m.data) ? m.data : []).map((x: any) => x.group_id);
+      if (!ids.length) return ok({ groups: [] }, '', 200, ctx.rid);
+      const r = await sb.query('groups', 'id=in.(' + ids.map(enc).join(',') + ')&status=eq.active&select=*');
+      return ok({ groups: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
+    }
+
+    if (A === 'group_members_list') {
+      const user = await requireAuth(ctx);
+      const gid = clean(p('group_id'));
+      const [, mem] = await sb.strictQuery('group_members',
+        'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=user_id&limit=1');
+      if (!mem.length) return fail('You are not a member of this group.', null, 200, ctx.rid);
+      const r = await sb.query('group_members', 'group_id=eq.' + enc(gid) + '&status=eq.active&select=user_id,role');
+      const items: any[] = [];
+      for (const m of (Array.isArray(r.data) ? r.data : [])) {
+        items.push({ id: m.user_id, role: m.role, user: publicUser(await getUser(m.user_id)) });
+      }
+      return ok({ members: items }, '', 200, ctx.rid);
+    }
+
+    if (A === 'group_set_announce_only') {
+      const user = await requireAdminOfGroup(ctx, clean(p('group_id')));
+      await sb.update('groups', 'id=eq.' + enc(clean(p('group_id'))), {
+        announce_only: !!ctx.body.announce_only, updated_at: nowIso(),
+      });
+      return ok(null, 'Updated.', 200, ctx.rid);
+    }
+
+    if (A === 'group_add_member' || A === 'group_remove_member' || A === 'group_leave') {
+      const user = await requireAdminOfGroup(ctx, clean(p('group_id')));
+      const gid = clean(p('group_id'));
+      if (A === 'group_leave') {
+        await sb.update('group_members',
+          'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id), { status: 'left', updated_at: nowIso() });
+        return ok(null, 'You left the group.', 200, ctx.rid);
+      }
+      const targetId = clean(p('target_id'));
+      if (!targetId || targetId === user.id) return fail('Invalid target.', null, 200, ctx.rid);
+      if (A === 'group_add_member') {
+        const [, prior] = await sb.strictQuery('group_members',
+          'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(targetId) + '&select=id&limit=1');
+        if (prior.length) {
+          await sb.update('group_members',
+            'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(targetId),
+            { status: 'active', role: 'member', added_by: user.id, joined_at: nowIso() });
+        } else {
+          await sb.insert('group_members', {
+            id: newId(), group_id: gid, user_id: targetId, role: 'member',
+            status: 'active', added_by: user.id, joined_at: nowIso(),
+          });
+        }
+      } else {
+        await sb.update('group_members',
+          'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(targetId), { status: 'removed', updated_at: nowIso() });
+      }
+      await logAudit(user.id, targetId, A, { group_id: gid });
+      return ok(null, 'Updated.', 200, ctx.rid);
+    }
+
+    if (A === 'group_message_send' || A === 'group_message_list' || A === 'group_activity_poll') {
+      const user = await requireAuth(ctx);
+      const gid = clean(p('group_id'));
+      const [, mem] = await sb.strictQuery('group_members',
+        'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=role&limit=1');
+      if (!mem.length) return fail('You are not a member of this group.', null, 200, ctx.rid);
+      if (A === 'group_message_send') {
+        const text = String(p('ciphertext') || '');
+        if (!CIPHER_RE.test(text) || text.length > 100000) return fail('Invalid message payload.', null, 200, ctx.rid);
+        const [, groups] = await sb.strictQuery('groups', 'id=eq.' + enc(gid) + '&select=announce_only&limit=1');
+        if (groups.length && groups[0].announce_only && mem[0].role !== 'admin') {
+          return fail('Only admins can post in this group.', null, 200, ctx.rid);
+        }
+        const [written, inserted] = await sb.strictInsert('group_messages', {
+          id: newId(), group_id: gid, sender_id: user.id, ciphertext: text,
+          msg_type: 'text', created_at: nowIso(),
+        });
+        return written ? ok({ message: inserted[0] }, '', 200, ctx.rid) : fail('Message failed to send.', null, 200, ctx.rid);
+      }
+      const r = await sb.query('group_messages', 'group_id=eq.' + enc(gid) + '&select=*&order=created_at.asc&limit=200');
+      return ok({ messages: Array.isArray(r.data) ? r.data : [], activities: [] }, '', 200, ctx.rid);
+    }
+
+    // ---- optional AI proxy (only when explicitly configured) ----
+    if (A === 'ai_list_models') {
+      const url = env('AI_API_URL', '');
+      if (!url) return ok({ models: [] }, 'AI providers are not configured on this deployment.', 200, ctx.rid);
+      return ok({ models: (env('AI_MODELS', '').split(',').filter(Boolean)) }, '', 200, ctx.rid);
+    }
+    if (A === 'ai_chat') {
+      await requireAuth(ctx);
+      const url = env('AI_API_URL', '');
+      if (!url) return fail('AI chat is not configured on this deployment.', null, 200, ctx.rid);
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env('AI_API_KEY', '') },
+        body: JSON.stringify({ message: clean(p('message')), history: ctx.body.history || [] }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) return fail('AI provider is temporarily unavailable.', null, 200, ctx.rid);
+      return ok({ reply: (await r.json()).reply || '' }, '', 200, ctx.rid);
+    }
+
+    return fail('Unknown action: ' + (A || '(none)'), null, 200, ctx.rid);
+  } catch (e: any) {
+    if (e instanceof ApiStop) return e.response;
+    console.error('[OM ' + ctx.rid + '] uncaught — ' + (e && e.stack || e));
+    return fail('Server error. Please try again.', null, 500, ctx.rid);
+  }
+}

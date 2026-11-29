@@ -1,0 +1,11 @@
+{
+  "name": "OmessengeR 2.0",
+  "short_name": "OmessengeR",
+  "description": "Your conversations. Your control. — OmniIntell Labs",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B0E1A",
+  "theme_color": "#0B0E1A",
+  "icons": []
+}

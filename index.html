@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>OMESSENGER — Om Labs</title>
+<meta name="description" content="OMESSENGER — end-to-end encrypted messaging by Om Labs">
+<meta name="theme-color" content="#0B0F1A">
+<link rel="manifest" href="manifest.json">
+<!-- Public, deploy-time configuration (Edge Function URL + publishable key). -->
+<script src="assets/js/om-config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://YOUR_PROJECT.supabase.co; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self';">
+<link rel="icon" href="logo.png" onerror="this.remove()">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* ============================================================================
+   OMESSENGER — Design System (Om Labs)
+   ============================================================================ */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:'Inter',ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  color:var(--text);
+  background:var(--bg);
+  min-height:100vh;
+  overflow-x:hidden;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .35s ease,color .35s ease;
+}
+h1,h2,h3,.brand-word{font-family:'Sora',ui-sans-serif,system-ui,sans-serif}
+
+:root, [data-theme="dark"]{
+  --bg:#0B0E1A;
+  --bg-grad-1:#171245;
+  --bg-grad-2:#062036;
+  --bg-grad-3:#1a0b2e;
+  --glass:rgba(24,26,48,0.55);
+  --glass-strong:rgba(24,26,48,0.78);
+  --glass-border:rgba(255,255,255,0.10);
+  --glass-hi:rgba(255,255,255,0.06);
+  --shadow:0 20px 60px rgba(2,4,20,0.55);
+  --text:#EEF0FB;
+  --text-dim:#B7BBDD;
+  --text-mute:#7478A0;
+  --accent-1:#7C6FF0;
+  --accent-2:#4F8EF7;
+  --accent-3:#26E5F5;
+  --accent-grad:linear-gradient(135deg,var(--accent-1) 0%,var(--accent-2) 55%,var(--accent-3) 100%);
+  --success:#34D399;
+  --danger:#FB7185;
+  --warning:#FBBF24;
+  --input-bg:rgba(255,255,255,0.05);
+  --input-border:rgba(255,255,255,0.12);
+  --divider:rgba(255,255,255,0.08);
+}
+[data-theme="light"]{
+  --bg:#EEF1FA;
+  --bg-grad-1:#DCE3FB;
+  --bg-grad-2:#E4F6F8;
+  --bg-grad-3:#F1E6FB;
+  --glass:rgba(255,255,255,0.55);
+  --glass-strong:rgba(255,255,255,0.80);
+  --glass-border:rgba(255,255,255,0.65);
+  --glass-hi:rgba(255,255,255,0.5);
+  --shadow:0 20px 50px rgba(60,70,140,0.16);
+  --text:#181B34;
+  --text-dim:#4A4F72;
+  --text-mute:#8085A8;
+  --accent-1:#6C63FF;
+  --accent-2:#3E7DF7;
+  --accent-3:#0FBFD1;
+  --accent-grad:linear-gradient(135deg,var(--accent-1) 0%,var(--accent-2) 55%,var(--accent-3) 100%);
+  --success:#16A34A;
+  --danger:#E11D48;
+  --warning:#D97706;
+  --input-bg:rgba(20,25,60,0.04);
+  --input-border:rgba(30,35,70,0.14);
+  --divider:rgba(30,35,70,0.10);
+}
+
+.aurora{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+.aurora span{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55}
+.aurora span:nth-child(1){width:46vw;height:46vw;background:var(--bg-grad-1);top:-14vw;left:-10vw;animation:float1 22s ease-in-out infinite}
+.aurora span:nth-child(2){width:38vw;height:38vw;background:var(--bg-grad-2);bottom:-12vw;right:-8vw;animation:float2 26s ease-in-out infinite}
+.aurora span:nth-child(3){width:30vw;height:30vw;background:var(--bg-grad-3);top:40%;left:60%;animation:float3 30s ease-in-out infinite}
+@keyframes float1{0%,100%{transform:translate(0,0)}50%{transform:translate(4vw,6vw)}}
+@keyframes float2{0%,100%{transform:translate(0,0)}50%{transform:translate(-5vw,-4vw)}}
+@keyframes float3{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(-3vw,4vw) scale(1.08)}}
+@media (prefers-reduced-motion:reduce){.aurora span{animation:none!important}}
+
+.page{position:relative;z-index:1;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 18px}
+
+.topbar{position:fixed;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:16px 20px;z-index:5}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px}
+.brand-word{font-size:16px;color:var(--text)}
+.brand-word b{background:var(--accent-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+
+.icon-btn{
+  width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+  background:var(--glass);border:1px solid var(--glass-border);cursor:pointer;color:var(--text-dim);
+  transition:transform .15s ease, color .2s ease, background .2s ease;backdrop-filter:blur(12px);
+}
+.icon-btn:hover{color:var(--text);transform:translateY(-1px)}
+.icon-btn:active{transform:scale(.94)}
+.icon-btn svg{width:19px;height:19px}
+
+.logo-mark{width:44px;height:44px;flex-shrink:0}
+
+.card{
+  width:100%;max-width:420px;background:var(--glass);border:1px solid var(--glass-border);
+  border-radius:26px;padding:30px 26px 26px;box-shadow:var(--shadow);backdrop-filter:blur(22px) saturate(140%);
+  position:relative;
+}
+.card::before{
+  content:'';position:absolute;inset:0;border-radius:26px;padding:1px;
+  background:linear-gradient(160deg,rgba(255,255,255,.25),transparent 40%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none;
+}
+
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:22px}
+.hero .logo-mark{width:56px;height:56px;margin-bottom:12px}
+.hero h1{font-size:21px;font-weight:700;color:var(--text)}
+.hero p{font-size:13px;color:var(--text-mute);margin-top:4px}
+
+.tabs{display:flex;background:var(--input-bg);border:1px solid var(--input-border);border-radius:14px;padding:4px;margin-bottom:20px;gap:4px}
+.tab{flex:1;text-align:center;padding:9px 0;border-radius:11px;font-size:13.5px;font-weight:600;color:var(--text-mute);cursor:pointer;transition:all .2s ease;border:none;background:transparent}
+.tab.active{background:var(--accent-grad);color:#fff;box-shadow:0 6px 18px rgba(108,99,255,.35)}
+
+.field{margin-bottom:14px;position:relative}
+.field label{display:block;font-size:12px;font-weight:600;color:var(--text-dim);margin-bottom:6px;letter-spacing:.2px}
+.input-wrap{position:relative;display:flex;align-items:center}
+.input-wrap svg.lead{position:absolute;left:13px;width:17px;height:17px;color:var(--text-mute);pointer-events:none}
+.input-glass{
+  width:100%;padding:12px 14px 12px 40px;border-radius:13px;border:1px solid var(--input-border);
+  background:var(--input-bg);color:var(--text);font-size:14px;font-family:inherit;outline:none;
+  transition:border-color .2s ease, box-shadow .2s ease;
+}
+.input-glass::placeholder{color:var(--text-mute)}
+.input-glass:focus{border-color:var(--accent-2);box-shadow:0 0 0 3px rgba(79,142,247,.18)}
+.eye-toggle{position:absolute;right:12px;width:18px;height:18px;color:var(--text-mute);cursor:pointer;background:none;border:none;padding:0;display:flex}
+.eye-toggle svg{width:18px;height:18px}
+
+.btn{
+  width:100%;padding:12.5px 16px;border-radius:13px;border:none;font-size:14.5px;font-weight:700;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;font-family:inherit;
+  transition:transform .15s ease, opacity .2s ease, box-shadow .2s ease;
+}
+.btn-primary{background:var(--accent-grad);color:#fff;box-shadow:0 10px 26px rgba(108,99,255,.35)}
+.btn-primary:hover{transform:translateY(-1px)}
+.btn-primary:active{transform:scale(.98)}
+.btn-primary:disabled{opacity:.6;cursor:not-allowed;transform:none}
+.btn-ghost{background:transparent;color:var(--text-dim);border:1px solid var(--input-border)}
+.btn-ghost:hover{color:var(--text);border-color:var(--accent-2)}
+
+.link-row{text-align:center;margin-top:14px;font-size:13px;color:var(--text-mute)}
+.link{color:var(--accent-2);cursor:pointer;font-weight:600;text-decoration:none}
+.link:hover{text-decoration:underline}
+
+.msg{font-size:13px;border-radius:11px;padding:10px 12px;margin-bottom:14px;display:none;align-items:flex-start;gap:8px;line-height:1.4}
+.msg.show{display:flex}
+.msg.err{background:rgba(251,113,133,.12);color:var(--danger);border:1px solid rgba(251,113,133,.25)}
+.msg.ok{background:rgba(52,211,153,.12);color:var(--success);border:1px solid rgba(52,211,153,.25)}
+.msg svg{width:16px;height:16px;flex-shrink:0;margin-top:1px}
+
+.view{display:none}
+.view.active{display:block}
+.google-divider{display:flex;align-items:center;gap:10px;margin:18px 0 12px;color:var(--text-mute);font-size:11px}.google-divider::before,.google-divider::after{content:"";height:1px;flex:1;background:var(--divider)}
+.google-box{min-height:44px;display:flex;justify-content:center;align-items:center}.google-note{font-size:11px;color:var(--text-mute);line-height:1.4;text-align:center;margin-top:8px}
+
+
+.hint{font-size:11.5px;color:var(--text-mute);margin-top:6px;line-height:1.4}
+
+.spinner{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- Recovery phrase overlay ---------- */
+.overlay{position:fixed;inset:0;background:rgba(5,7,16,.72);backdrop-filter:blur(6px);z-index:50;display:none;align-items:center;justify-content:center;padding:20px}
+.overlay.show{display:flex}
+.overlay-card{
+  width:100%;max-width:480px;background:var(--glass-strong);border:1px solid var(--glass-border);
+  border-radius:24px;padding:28px 24px;box-shadow:var(--shadow);backdrop-filter:blur(24px);
+}
+.overlay-card h2{font-size:19px;margin-bottom:6px;display:flex;align-items:center;gap:8px}
+.overlay-card h2 svg{width:20px;height:20px;color:var(--warning)}
+.overlay-card p.sub{font-size:13px;color:var(--text-mute);margin-bottom:18px;line-height:1.5}
+.phrase-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:18px}
+.phrase-word{
+  background:var(--input-bg);border:1px solid var(--input-border);border-radius:10px;
+  padding:8px 6px;font-size:12.5px;text-align:center;color:var(--text);font-weight:600;
+  display:flex;align-items:center;justify-content:center;gap:4px;
+}
+.phrase-word span{color:var(--text-mute);font-weight:500;font-size:10.5px}
+.copy-row{display:flex;gap:8px;margin-bottom:18px}
+.copy-row .btn{width:auto;flex:1;padding:10px 12px;font-size:13px}
+.check-row{display:flex;align-items:flex-start;gap:9px;margin-bottom:18px;font-size:12.5px;color:var(--text-dim);line-height:1.4}
+.check-row input{margin-top:2px;width:16px;height:16px;accent-color:var(--accent-2);flex-shrink:0}
+
+footer.foot{margin-top:26px;text-align:center;font-size:11.5px;color:var(--text-mute)}
+footer.foot b{color:var(--text-dim)}
+
+@media (max-width:420px){
+  .card{padding:24px 18px 20px;border-radius:20px}
+  .phrase-grid{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+
+<div class="aurora"><span></span><span></span><span></span></div>
+
+<div class="topbar">
+  <div class="brand">
+    <img src="logo.png" class="logo-mark" alt="" onerror="this.outerHTML=window.OM_LOGO_SVG_SMALL">
+    <span class="brand-word">OM<b>ESSENGER</b></span>
+  </div>
+  <button class="icon-btn" id="themeToggle" aria-label="Toggle theme" title="Toggle theme"></button>
+</div>
+
+<div class="page">
+  <div class="card" id="authCard">
+
+    <div class="hero">
+      <img src="logo.png" class="logo-mark" alt="OMESSENGER" onerror="this.outerHTML=window.OM_LOGO_SVG">
+      <h1>Welcome to OMESSENGER</h1>
+      <p>Encrypted. Intelligent. Yours. — by Om Labs</p>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-view="login" role="tab">Login</button>
+      <button class="tab" data-view="register" role="tab">Register</button>
+    </div>
+
+    <div class="msg" id="formMsg"></div>
+
+    <!-- LOGIN -->
+    <div class="view active" id="view-login">
+      <form id="loginForm" autocomplete="on">
+        <div class="field">
+          <label for="li-username">Username</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <input class="input-glass" id="li-username" name="username" placeholder="e.g. om_sinha" required autocomplete="username">
+          </div>
+        </div>
+        <div class="field">
+          <label for="li-password">Password</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input class="input-glass" type="password" id="li-password" name="password" placeholder="••••••••" required autocomplete="current-password">
+            <button type="button" class="eye-toggle" data-target="li-password">${'EYE'}</button>
+          </div>
+        </div>
+        <button class="btn btn-primary" type="submit" id="loginBtn"><span>Log in</span></button>
+        <div class="link-row">
+          <span class="link" id="forgotLink">Forgot password?</span>
+        </div>
+      
+        <div class="google-divider">or</div>
+        <div class="google-box" id="googleButton"><span class="hint">Loading Google Sign-In…</span></div>
+        <p class="google-note" id="googleSetupMsg">Google authentication is verified by OMESSENGER's server. It does not replace your existing password login.</p>
+      </form>
+    </div>
+
+    <!-- REGISTER -->
+    <div class="view" id="view-register">
+      <form id="registerForm" autocomplete="off">
+        <div class="field">
+          <label for="rg-username">Username</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <input class="input-glass" id="rg-username" name="username" placeholder="3-32 characters" required minlength="3" maxlength="32">
+          </div>
+          <p class="hint">Letters, numbers, dot, underscore and @ only.</p>
+        </div>
+        <div class="field">
+          <label for="rg-email">Email <span style="opacity:.6">(optional)</span></label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+            <input class="input-glass" type="email" id="rg-email" name="email" placeholder="you@example.com">
+          </div>
+        </div>
+        <div class="field">
+          <label for="rg-password">Password</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input class="input-glass" type="password" id="rg-password" name="password" placeholder="At least 8 characters" required minlength="8">
+            <button type="button" class="eye-toggle" data-target="rg-password"></button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="rg-password2">Confirm password</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input class="input-glass" type="password" id="rg-password2" name="password2" placeholder="Repeat password" required minlength="8">
+            <button type="button" class="eye-toggle" data-target="rg-password2"></button>
+          </div>
+        </div>
+        <div class="field" style="margin-top:2px">
+          <label style="display:flex;gap:10px;align-items:flex-start;font-size:12.5px;line-height:1.45;cursor:pointer">
+            <input type="checkbox" id="rg-terms" required style="margin-top:2px;flex:none">
+            <span>I am 18 or older and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</span>
+          </label>
+        </div>
+        <button class="btn btn-primary" type="submit" id="registerBtn"><span>Create account</span></button>
+      </form>
+    </div>
+
+
+    <!-- GOOGLE ONBOARDING -->
+    <div class="view" id="view-google-onboarding">
+      <h2 style="font-size:18px;margin-bottom:6px">Finish your OMESSENGER account</h2>
+      <p class="hint" style="margin-bottom:16px">Google verified your identity. Choose the OMESSENGER details you want other people to see.</p>
+      <form id="googleOnboardingForm" autocomplete="off">
+        <div class="field"><label for="go-email">Google email</label><input class="input-glass" id="go-email" type="email" readonly></div>
+        <div class="field"><label for="go-username">Username</label><input class="input-glass" id="go-username" placeholder="3-32 characters" required minlength="3" maxlength="32"><p class="hint">Letters, numbers, dot, underscore and @ only.</p></div>
+        <div class="field"><label for="go-display">Display name</label><input class="input-glass" id="go-display" placeholder="Optional name shown in chats" maxlength="80"></div>
+        <label style="display:flex;gap:10px;align-items:flex-start;font-size:12.5px;line-height:1.45;cursor:pointer;margin:4px 0 16px"><input type="checkbox" id="go-terms" required style="margin-top:2px;flex:none"><span>I am 18 or older and agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
+        <button class="btn btn-primary" type="submit" id="googleCompleteBtn">Create OMESSENGER account</button>
+        <div class="link-row"><span class="link" id="googleCancelLink">Use another sign-in method</span></div>
+      </form>
+    </div>
+
+    <!-- RECOVER -->
+    <div class="view" id="view-recover">
+      <p style="font-size:13px;color:var(--text-mute);margin-bottom:16px;line-height:1.5">
+        Enter your username, your 12-word recovery phrase (from when you registered), and a new password.
+      </p>
+      <form id="recoverForm" autocomplete="off">
+        <div class="field">
+          <label for="rc-username">Username</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <input class="input-glass" id="rc-username" placeholder="Your username" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="rc-phrase">Recovery phrase</label>
+          <textarea class="input-glass" id="rc-phrase" style="padding-left:14px;min-height:70px;resize:vertical" placeholder="twelve words separated by spaces" required></textarea>
+        </div>
+        <div class="field">
+          <label for="rc-password">New password</label>
+          <div class="input-wrap">
+            <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input class="input-glass" type="password" id="rc-password" placeholder="At least 8 characters" required minlength="8">
+            <button type="button" class="eye-toggle" data-target="rc-password"></button>
+          </div>
+        </div>
+        <button class="btn btn-primary" type="submit" id="recoverBtn"><span>Reset password</span></button>
+        <div class="link-row"><span class="link" id="backToLoginLink">Back to login</span></div>
+      </form>
+    </div>
+
+  </div>
+
+  <footer class="foot">Om Labs © 2026 — your keys, your conversations.</footer>
+</div>
+
+<!-- Recovery phrase reveal overlay -->
+<div class="overlay" id="phraseOverlay">
+  <div class="overlay-card">
+    <h2>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>
+      Save your recovery phrase
+    </h2>
+    <p class="sub">This is the <b>only</b> way to reset your password if you forget it. Om Labs cannot recover it for you. Write it down or store it in a password manager — it will only be shown once.</p>
+    <div class="phrase-grid" id="phraseGrid"></div>
+    <div class="copy-row">
+      <button class="btn btn-ghost" id="copyPhraseBtn">Copy phrase</button>
+    </div>
+    <label class="check-row">
+      <input type="checkbox" id="confirmSavedCheck">
+      <span>I've saved my 12-word recovery phrase somewhere safe.</span>
+    </label>
+    <button class="btn btn-primary" id="continueToAppBtn" disabled>Continue to OMESSENGER</button>
+  </div>
+</div>
+
+<div style="position:fixed;left:0;right:0;bottom:8px;text-align:center;font-size:11px;opacity:.75;z-index:5"><a href="terms.html" style="color:inherit">Terms</a> · <a href="privacy.html" style="color:inherit">Privacy</a> · <a href="acceptable-use.html" style="color:inherit">Acceptable use</a> · <a href="security.html" style="color:inherit">Security</a></div>
+<script>
+(function(){
+  "use strict";
+
+  /* ---------------- Inline logo mark (fallback if logo.png is missing) --------------- */
+  window.OM_LOGO_SVG = '<svg class="logo-mark" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">'+
+    '<defs><linearGradient id="omg1" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">'+
+    '<stop offset="0" stop-color="#7C6FF0"/><stop offset=".55" stop-color="#4F8EF7"/><stop offset="1" stop-color="#26E5F5"/></linearGradient></defs>'+
+    '<circle cx="32" cy="32" r="29" stroke="url(#omg1)" stroke-width="4"/>'+
+    '<circle cx="32" cy="32" r="12" fill="url(#omg1)" opacity=".18"/>'+
+    '<text x="32" y="40" font-family="Sora,sans-serif" font-size="26" font-weight="800" fill="url(#omg1)" text-anchor="middle">O</text>'+
+    '<circle cx="55" cy="14" r="3.4" fill="url(#omg1)"/></svg>';
+  window.OM_LOGO_SVG_SMALL = window.OM_LOGO_SVG.replace('class="logo-mark"','class="logo-mark" style="width:32px;height:32px"');
+
+  var SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>';
+  var MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>';
+  var EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.6 21.6 0 0 1 5.06-6.06M9.9 4.24A10.4 10.4 0 0 1 12 4c7 0 11 7 11 7a21.6 21.6 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>';
+  var ERR_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>';
+  var OK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>';
+
+  document.querySelectorAll('.eye-toggle').forEach(function(btn){ btn.innerHTML = EYE; });
+
+  /* ---------------- Theme ---------------- */
+  var root = document.documentElement;
+  function applyTheme(t){
+    root.setAttribute('data-theme', t);
+    localStorage.setItem('om_theme', t);
+    document.getElementById('themeToggle').innerHTML = t === 'dark' ? MOON : SUN;
+    var mc = document.querySelector('meta[name="theme-color"]');
+    if(mc) mc.setAttribute('content', t === 'dark' ? '#0B0E1A' : '#EEF1FA');
+  }
+  var savedTheme = localStorage.getItem('om_theme');
+  if(!savedTheme){ savedTheme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; }
+  applyTheme(savedTheme);
+  document.getElementById('themeToggle').addEventListener('click', function(){
+    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+
+  /* ---------------- If already logged in, skip straight to app ---------------- */
+  if(localStorage.getItem('om_token') && localStorage.getItem('om_user')){
+    window.location.href = 'app.html';
+    return;
+  }
+
+  /* ---------------- Tabs / views ---------------- */
+  var tabs = document.querySelectorAll('.tab');
+  function showView(name){
+    document.querySelectorAll('.view').forEach(function(v){ v.classList.remove('active'); });
+    var el = document.getElementById('view-' + name);
+    if(el) el.classList.add('active');
+    tabs.forEach(function(t){ t.classList.toggle('active', t.dataset.view === name); });
+    hideMsg();
+  }
+  tabs.forEach(function(t){ t.addEventListener('click', function(){ showView(t.dataset.view); }); });
+  document.getElementById('forgotLink').addEventListener('click', function(){
+    document.querySelectorAll('.tab').forEach(function(t){ t.classList.remove('active'); });
+    showView('recover');
+  });
+  document.getElementById('backToLoginLink').addEventListener('click', function(){ showView('login'); });
+
+  /* ---------------- Password show/hide ---------------- */
+  document.querySelectorAll('.eye-toggle').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var input = document.getElementById(btn.dataset.target);
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = show ? EYE_OFF : EYE;
+    });
+  });
+
+  /* ---------------- Message banner ---------------- */
+  var msgEl = document.getElementById('formMsg');
+  function showMsg(text, kind){
+    msgEl.className = 'msg show ' + (kind === 'ok' ? 'ok' : 'err');
+    msgEl.innerHTML = (kind === 'ok' ? OK_ICON : ERR_ICON) + '<span>' + text + '</span>';
+  }
+  function hideMsg(){ msgEl.className = 'msg'; msgEl.innerHTML = ''; }
+
+  /* ---------------- API helper ---------------- */
+  function api(action, payload){
+    // Read as text FIRST, then try to parse — matches app.html's api()
+    // wrapper. A host error page, a stray PHP warning ahead of the JSON, or
+    // any other non-JSON response used to get swallowed into a generic
+    // "Network error" here, which made real server-side problems look like
+    // connectivity issues and much harder to diagnose.
+    var base = window.OM_API_BASE || 'api.php';
+    return fetch(base + (base.indexOf('?') >= 0 ? '&' : '?') + 'action=' + encodeURIComponent(action), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(Object.assign({ action: action }, payload || {}))
+    }).then(function(r){
+      return r.text().then(function(txt){
+        try { return JSON.parse(txt); }
+        catch(e){ return { ok: false, message: 'Server returned an unexpected response.' }; }
+      });
+    }).catch(function(){
+      return { ok: false, message: 'Network error. Check your connection and try again.' };
+    });
+  }
+
+  function setBusy(btn, busy, label){
+    btn.disabled = busy;
+    btn.innerHTML = busy ? '<span class="spinner"></span>' : '<span>' + label + '</span>';
+  }
+
+  /* ---------------- Login ---------------- */
+  document.getElementById('loginForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    hideMsg();
+    var username = document.getElementById('li-username').value.trim();
+    var password = document.getElementById('li-password').value;
+    if(!username || !password){ showMsg('Please fill in both fields.'); return; }
+    var btn = document.getElementById('loginBtn');
+    setBusy(btn, true, 'Log in');
+    api('login', { username: username, password: password }).then(function(res){
+      setBusy(btn, false, 'Log in');
+      if(!res.ok){ showMsg(res.message || 'Login failed.'); return; }
+      localStorage.setItem('om_token', res.data.token);
+      localStorage.setItem('om_user', JSON.stringify(res.data.user));
+      window.location.href = 'app.html';
+    });
+  });
+
+  /* ---------------- Register ---------------- */
+  var pendingRecoveryPhrase = null;
+  document.getElementById('registerForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    hideMsg();
+    var username = document.getElementById('rg-username').value.trim();
+    var email = document.getElementById('rg-email').value.trim();
+    var password = document.getElementById('rg-password').value;
+    var password2 = document.getElementById('rg-password2').value;
+    if(username.length < 3){ showMsg('Username must be at least 3 characters.'); return; }
+    if(password.length < 8){ showMsg('Password must be at least 8 characters.'); return; }
+    if(password !== password2){ showMsg('Passwords do not match.'); return; }
+    if(!document.getElementById('rg-terms').checked){ showMsg('Please accept the Terms of Service and Privacy Policy.'); return; }
+    var btn = document.getElementById('registerBtn');
+    setBusy(btn, true, 'Create account');
+    api('register', { username: username, email: email, password: password, accept_terms: 'yes' }).then(function(res){
+      setBusy(btn, false, 'Create account');
+      if(!res.ok){ showMsg(res.message || 'Registration failed.'); return; }
+      localStorage.setItem('om_token', res.data.token);
+      localStorage.setItem('om_user', JSON.stringify(res.data.user));
+      pendingRecoveryPhrase = res.data.recovery_phrase;
+      revealRecoveryPhrase(pendingRecoveryPhrase);
+    });
+  });
+
+  function revealRecoveryPhrase(phrase){
+    var words = phrase.split(' ');
+    var grid = document.getElementById('phraseGrid');
+    grid.innerHTML = words.map(function(w, i){
+      return '<div class="phrase-word"><span>' + (i + 1) + '.</span> ' + w + '</div>';
+    }).join('');
+    document.getElementById('phraseOverlay').classList.add('show');
+  }
+  document.getElementById('copyPhraseBtn').addEventListener('click', function(){
+    if(!pendingRecoveryPhrase) return;
+    var done = function(){
+      var b = document.getElementById('copyPhraseBtn');
+      var old = b.textContent; b.textContent = 'Copied!';
+      setTimeout(function(){ b.textContent = old; }, 1500);
+    };
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(pendingRecoveryPhrase).then(done).catch(done);
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = pendingRecoveryPhrase; document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); }catch(e){}
+      document.body.removeChild(ta); done();
+    }
+  });
+  document.getElementById('confirmSavedCheck').addEventListener('change', function(){
+    document.getElementById('continueToAppBtn').disabled = !this.checked;
+  });
+  document.getElementById('continueToAppBtn').addEventListener('click', function(){
+    window.location.href = 'app.html';
+  });
+
+
+  /* ---------------- Google Identity Services ---------------- */
+  var googleOnboardingToken = null;
+  function finishSession(res){
+    localStorage.setItem('om_token', res.data.token); localStorage.setItem('om_user', JSON.stringify(res.data.user));
+    if(res.data.recovery_phrase){ pendingRecoveryPhrase = res.data.recovery_phrase; revealRecoveryPhrase(pendingRecoveryPhrase); }
+    else window.location.href = 'app.html';
+  }
+  function handleGoogleCredential(response){
+    if(!response || !response.credential){ showMsg('Google did not return an ID token. Please try again.'); return; }
+    var box=document.getElementById('googleButton'); box.innerHTML='<span class="hint">Verifying securely…</span>';
+    api('google_auth',{credential:response.credential}).then(function(res){
+      if(!res.ok){ showMsg(res.message || 'Google Sign-In is unavailable.'); initGoogle(); return; }
+      if(res.data.status==='signed_in'){ finishSession(res); return; }
+      googleOnboardingToken=res.data.onboarding_token;
+      document.getElementById('go-email').value=(res.data.profile&&res.data.profile.email)||'';
+      document.getElementById('go-display').value=(res.data.profile&&res.data.profile.name)||'';
+      showView('google-onboarding');
+    });
+  }
+  function initGoogle(){
+    var box=document.getElementById('googleButton'); if(!box) return;
+    api('google_config', {}).then(function(cfg){
+      if(!cfg.ok || !cfg.data || !cfg.data.client_id){ box.innerHTML='<span class="hint">Google Sign-In setup is pending server configuration.</span>'; document.getElementById('googleSetupMsg').textContent=cfg.message||'Add GOOGLE_WEB_CLIENT_ID to config.php.'; return; }
+      var wait=function(){
+        if(!window.google || !google.accounts || !google.accounts.id){ setTimeout(wait,100); return; }
+        google.accounts.id.initialize({client_id:cfg.data.client_id,callback:handleGoogleCredential,auto_select:false,cancel_on_tap_outside:true});
+        box.innerHTML=''; google.accounts.id.renderButton(box,{theme:'outline',size:'large',shape:'rectangular',width:320,text:'continue_with'});
+        document.getElementById('googleSetupMsg').textContent='Google verifies your identity; OMESSENGER never receives your Google password.';
+      }; wait();
+    }).catch(function(){ box.innerHTML='<span class="hint">Google Sign-In setup could not be checked.</span>'; });
+  }
+  document.getElementById('googleOnboardingForm').addEventListener('submit',function(e){
+    e.preventDefault(); hideMsg();
+    var u=document.getElementById('go-username').value.trim(), d=document.getElementById('go-display').value.trim();
+    if(!googleOnboardingToken){ showMsg('Google onboarding expired. Start again.'); return; }
+    if(!document.getElementById('go-terms').checked){ showMsg('Please accept the Terms of Service and Privacy Policy.'); return; }
+    var btn=document.getElementById('googleCompleteBtn'); setBusy(btn,true,'Create OMESSENGER account');
+    api('google_complete',{onboarding_token:googleOnboardingToken,username:u,display_name:d,accept_terms:'yes'}).then(function(res){
+      setBusy(btn,false,'Create OMESSENGER account'); if(!res.ok){showMsg(res.message||'Could not create the account.');return;} finishSession(res);
+    });
+  });
+  document.getElementById('googleCancelLink').addEventListener('click',function(){googleOnboardingToken=null;showView('login');initGoogle();});
+  initGoogle();
+
+  /* ---------------- Recover ---------------- */
+  document.getElementById('recoverForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    hideMsg();
+    var username = document.getElementById('rc-username').value.trim();
+    var phrase = document.getElementById('rc-phrase').value.trim();
+    var newPassword = document.getElementById('rc-password').value;
+    if(!username || !phrase){ showMsg('Please fill in all fields.'); return; }
+    if(phrase.split(/\s+/).filter(Boolean).length !== 12){ showMsg('Recovery phrase should be exactly 12 words.'); return; }
+    if(newPassword.length < 8){ showMsg('New password must be at least 8 characters.'); return; }
+    var btn = document.getElementById('recoverBtn');
+    setBusy(btn, true, 'Reset password');
+    api('recover', { username: username, recovery_phrase: phrase, new_password: newPassword }).then(function(res){
+      setBusy(btn, false, 'Reset password');
+      if(!res.ok){ showMsg(res.message || 'Recovery failed.'); return; }
+      showMsg('Password updated! You can log in now.', 'ok');
+      setTimeout(function(){
+        document.querySelectorAll('.tab').forEach(function(t){ t.classList.remove('active'); });
+        document.querySelector('.tab[data-view="login"]').classList.add('active');
+        showView('login');
+        document.getElementById('li-username').value = username;
+      }, 1200);
+    });
+  });
+
+})();
+</script>
+</body>
+</html>

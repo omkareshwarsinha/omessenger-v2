@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Static checks (syntax, wiring, secrets, migrations)
+        run: node scripts/check.mjs
+      - name: Unit tests
+        run: node --test tests/unit.test.mjs
+      - name: Handler tests against local Supabase mock
+        run: node --test tests/api.test.mjs

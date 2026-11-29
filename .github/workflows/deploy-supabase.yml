@@ -1,0 +1,60 @@
+name: Deploy Supabase backend
+
+# Deploys migrations + the om-api Edge Function.
+# Requires two repository SECRETS (never Variables):
+#   SUPABASE_ACCESS_TOKEN  - personal access token from supabase.com/dashboard/account/tokens
+#   SUPABASE_PROJECT_REF   - from supabase.com/dashboard/project/<ref>/settings/general
+# Without them the job reports BLOCKED and succeeds (no false claims).
+# Function secrets (service-role key, JWT secret, etc.) are set separately with
+# `supabase secrets set` or in the Dashboard; see docs/DEPLOYMENT_GUIDE.md.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Check credentials
+        id: creds
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$REF" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::BLOCKED: add SUPABASE_ACCESS_TOKEN and SUPABASE_PROJECT_REF secrets to deploy the backend."
+          fi
+      - name: Link project
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+      - name: Push migrations
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase db push
+      - name: Deploy om-api Edge Function
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: supabase functions deploy om-api --no-verify-jwt
+      - name: Health check
+        if: steps.creds.outputs.ready == 'true'
+        run: |
+          sleep 5
+          curl -fsS "https://${{ secrets.SUPABASE_PROJECT_REF }}.supabase.co/functions/v1/om-api?action=health"

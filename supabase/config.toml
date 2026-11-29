@@ -1,0 +1,58 @@
+# Supabase CLI project config.
+# Run `supabase link --project-ref <ref>` then `supabase db push` and
+# `supabase functions deploy om-api` from the repository root.
+
+project_id = "omessenger"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[studio]
+enabled = true
+port = 54323
+
+[auth]
+enabled = true
+site_url = "https://YOUR_USERNAME.github.io"
+additional_redirect_urls = ["https://YOUR_USERNAME.github.io/omessenger/"]
+jwt_expiry = 604800
+enable_signup = false
+
+[auth.email]
+enable_signup = false
+enable_confirmations = false
+
+[analytics]
+enabled = false
+
+[functions.om-api]
+verify_jwt = false   # Authentication is performed inside the function using the custom session JWT.
+
+[functions.om-api.secrets]
+# Set real values with `supabase secrets set` / Dashboard -> Edge Functions.
+# Placeholders only — never commit real credentials.
+SUPABASE_URL = "https://YOUR_PROJECT.supabase.co"
+SUPABASE_SECRET_KEY = "sb_secret_REPLACE"
+SUPABASE_ANON_KEY = "sb_publishable_REPLACE"
+JWT_SECRET = "REPLACE_WITH_A_LONG_RANDOM_SERVER_SECRET"
+ALLOWED_ORIGINS = "https://YOUR_USERNAME.github.io,http://localhost:3000"
+ADMIN_USERNAME = "om@admin"
+ADMIN_EMAIL = "you@example.com"
+GOOGLE_WEB_CLIENT_ID = ""
+FILE_STORAGE_BUCKET = "omessenger-files"
+FILE_DEFAULT_MAX_BYTES = "10485760"
+UPLOAD_MAX_BYTES = "10485760"
+REQUIRE_TERMS_ACCEPT = "true"
+PUSH_PROVIDER = "none"
+AI_API_URL = ""
+AI_API_KEY = ""
+AI_MODELS = ""

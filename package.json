@@ -1,0 +1,22 @@
+{
+  "name": "omessenger-2.0-github",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OmessengeR 2.0 — GitHub Pages frontend + Supabase Edge Function backend. Development tooling only; no runtime server is required.",
+  "imports": {
+    "#bcrypt": "bcryptjs"
+  },
+  "scripts": {
+    "configure": "node scripts/configure.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:live": "node tests/integration/live.mjs"
+  },
+  "devDependencies": {
+    "bcryptjs": "3.0.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

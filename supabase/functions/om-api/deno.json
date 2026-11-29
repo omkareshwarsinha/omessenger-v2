@@ -1,0 +1,11 @@
+{
+  "imports": {
+    "#bcrypt": "npm:bcryptjs@3.0.3"
+  },
+  "compilerOptions": {
+    "strict": false,
+    "allowJs": true,
+    "noImplicitAny": false,
+    "lib": ["deno.window", "dom", "esnext"]
+  }
+}
