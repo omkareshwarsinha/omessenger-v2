@@ -15,6 +15,26 @@
 
 ## Backend: BLOCKED ⚠️
 
+### Why the browser shows "Network error" while online
+
+The deployed `backup-edge-v1` function sends:
+
+```
+Access-Control-Allow-Origin: null
+Access-Control-Allow-Headers: authorization,content-type,x-auth-token
+```
+
+for requests from `https://omkareshwarsinha.github.io`. It also does not allow
+the `X-Request-ID`/`Accept` headers the app sends, so the browser's preflight
+fails and `fetch()` rejects. curl "works" because curl ignores CORS — that is
+why the API looked alive from the shell but the login screen reported a network
+error on a real phone. Our `om-api` function implements the correct origin
+echo and full allow-header list, but it is not deployed yet (see below).
+
+`google_config` returns `Unauthorized` on the old function, which is why the
+login screen showed "Google Sign-In setup is pending". The UI now reports the
+real situation instead of that misleading text.
+
 The Supabase project has an **older, partial** Edge Function deployed that
 reports `version: "backup-edge-v1"`. It is not our `om-api` implementation.
 Live probe against it (13 checks):

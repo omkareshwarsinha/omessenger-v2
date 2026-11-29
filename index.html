@@ -491,7 +491,7 @@ footer.foot b{color:var(--text-dim)}
         catch(e){ return { ok: false, message: 'Server returned an unexpected response.' }; }
       });
     }).catch(function(){
-      return { ok: false, message: 'Network error. Check your connection and try again.' };
+      return { ok: false, message: 'Cannot reach the messaging server from this site. The backend for this deployment may not be ready yet.' };
     });
   }
 
@@ -597,14 +597,23 @@ footer.foot b{color:var(--text-dim)}
   function initGoogle(){
     var box=document.getElementById('googleButton'); if(!box) return;
     api('google_config', {}).then(function(cfg){
-      if(!cfg.ok || !cfg.data || !cfg.data.client_id){ box.innerHTML='<span class="hint">Google Sign-In setup is pending server configuration.</span>'; document.getElementById('googleSetupMsg').textContent=cfg.message||'Add GOOGLE_WEB_CLIENT_ID to config.php.'; return; }
+      if(!cfg.ok || !cfg.data || !cfg.data.client_id){
+        box.innerHTML='<span class="hint">Google Sign-In is not available on this deployment.</span>';
+        document.getElementById('googleSetupMsg').textContent = cfg.ok
+          ? 'Ask the administrator to configure Google Sign-In on the messaging server.'
+          : 'The messaging server did not confirm its Google configuration. Try again once the backend is deployed.';
+        return;
+      }
       var wait=function(){
         if(!window.google || !google.accounts || !google.accounts.id){ setTimeout(wait,100); return; }
         google.accounts.id.initialize({client_id:cfg.data.client_id,callback:handleGoogleCredential,auto_select:false,cancel_on_tap_outside:true});
         box.innerHTML=''; google.accounts.id.renderButton(box,{theme:'outline',size:'large',shape:'rectangular',width:320,text:'continue_with'});
         document.getElementById('googleSetupMsg').textContent='Google verifies your identity; OMESSENGER never receives your Google password.';
       }; wait();
-    }).catch(function(){ box.innerHTML='<span class="hint">Google Sign-In setup could not be checked.</span>'; });
+    }).catch(function(){
+      box.innerHTML='<span class="hint">Google Sign-In is not available on this deployment.</span>';
+      document.getElementById('googleSetupMsg').textContent='The messaging server is not reachable from this site yet.';
+    });
   }
   document.getElementById('googleOnboardingForm').addEventListener('submit',function(e){
     e.preventDefault(); hideMsg();
