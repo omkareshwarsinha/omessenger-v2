@@ -1,12 +1,10 @@
 name: Deploy Supabase backend
 
-# Deploys migrations + the om-api Edge Function.
-# Requires two repository SECRETS (never Variables):
-#   SUPABASE_ACCESS_TOKEN  - personal access token from supabase.com/dashboard/account/tokens
-#   SUPABASE_PROJECT_REF   - from supabase.com/dashboard/project/<ref>/settings/general
+# Applies migrations via the Supabase Management API, sets server-only Edge
+# Function secrets, then deploys om-api. Requires repository SECRETS:
+#   SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_SECRET_KEY, JWT_SECRET,
+#   SUPABASE_ANON_KEY
 # Without them the job reports BLOCKED and succeeds (no false claims).
-# Function secrets (service-role key, JWT secret, etc.) are set separately with
-# `supabase secrets set` or in the Dashboard; see docs/DEPLOYMENT_GUIDE.md.
 
 on:
   workflow_dispatch:
@@ -14,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/**'
+      - '.github/workflows/deploy-supabase.yml'
 
 permissions:
   contents: read
@@ -26,35 +25,81 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: latest
+
       - name: Check credentials
         id: creds
         env:
           TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SKEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          JSECRET: ${{ secrets.JWT_SECRET }}
         run: |
-          if [ -n "$TOKEN" ] && [ -n "$REF" ]; then
+          if [ -n "$TOKEN" ] && [ -n "$REF" ] && [ -n "$SKEY" ] && [ -n "$JSECRET" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::BLOCKED: add SUPABASE_ACCESS_TOKEN and SUPABASE_PROJECT_REF secrets to deploy the backend."
+            echo "::warning::BLOCKED: add SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_SECRET_KEY and JWT_SECRET secrets."
           fi
-      - name: Link project
+
+      - name: Apply migrations (Management API)
         if: steps.creds.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
-      - name: Push migrations
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          python3 - <<'PY'
+          import json, os, glob, urllib.request, urllib.error
+          ref = os.environ['SUPABASE_PROJECT_REF']; tok = os.environ['SUPABASE_ACCESS_TOKEN']
+          url = f'https://api.supabase.com/v1/projects/{ref}/database/migrations'
+          failed = False
+          for path in sorted(glob.glob('supabase/migrations/*.sql')):
+              sql = open(path, encoding='utf-8').read()
+              body = json.dumps({'query': sql, 'name': 'omessenger ' + os.path.basename(path)}).encode()
+              req = urllib.request.Request(url, data=body, method='POST',
+                    headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'})
+              try:
+                  with urllib.request.urlopen(req, timeout=180) as r:
+                      print(os.path.basename(path), 'HTTP', r.status)
+              except urllib.error.HTTPError as e:
+                  print(os.path.basename(path), 'HTTP', e.code, e.read(300).decode())
+                  failed = True
+          if failed: raise SystemExit(1)
+          PY
+
+      - name: Set Edge Function secrets
         if: steps.creds.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase db push
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SKEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          JSECRET: ${{ secrets.JWT_SECRET }}
+          ANON: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          supabase secrets set --project-ref "$SUPABASE_PROJECT_REF" \
+            SUPABASE_URL="https://${SUPABASE_PROJECT_REF}.supabase.co" \
+            SUPABASE_SECRET_KEY="$SKEY" \
+            SUPABASE_ANON_KEY="$ANON" \
+            JWT_SECRET="$JSECRET" \
+            ALLOWED_ORIGINS="https://omkareshwarsinha.github.io,https://omkareshwarsinha.github.io/omessenger-v2,http://localhost:3000" \
+            ADMIN_USERNAME="om@admin" \
+            ADMIN_EMAIL="omkareshwarsinha6@gmail.com" \
+            FILE_STORAGE_BUCKET="omessenger-files" \
+            UPLOAD_MAX_BYTES="10485760" \
+            REQUIRE_TERMS_ACCEPT="true" \
+            PUSH_PROVIDER="none"
+
       - name: Deploy om-api Edge Function
         if: steps.creds.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy om-api --no-verify-jwt
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: supabase functions deploy om-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+
       - name: Health check
         if: steps.creds.outputs.ready == 'true'
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
-          sleep 5
-          curl -fsS "https://${{ secrets.SUPABASE_PROJECT_REF }}.supabase.co/functions/v1/om-api?action=health"
+          sleep 8
+          curl -fsS "https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/om-api?action=health" -X POST \
+            -H 'Content-Type: application/json' -d '{"action":"health"}'
