@@ -421,11 +421,23 @@ footer.foot b{color:var(--text-dim)}
     applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
   });
 
-  /* ---------------- If already logged in, skip straight to app ---------------- */
-  if(localStorage.getItem('om_token') && localStorage.getItem('om_user')){
-    window.location.href = 'app.html';
-    return;
-  }
+  /* ---------------- If already logged in, skip straight to app ----------------
+     Validate the saved session BEFORE navigating. A stale token used to bounce
+     index.html <-> app.html and dropped the user into app.html's empty shell,
+     which looked like the UI flashing then disappearing. */
+  (function tryRestoreSession(){
+    var savedToken = localStorage.getItem('om_token');
+    var savedUser = localStorage.getItem('om_user');
+    if(!savedToken || !savedUser) return;
+    api('me', { token: savedToken }).then(function(res){
+      if(res && res.ok){ window.location.href = 'app.html'; return; }
+      localStorage.removeItem('om_token');
+      localStorage.removeItem('om_user');
+    }).catch(function(){
+      localStorage.removeItem('om_token');
+      localStorage.removeItem('om_user');
+    });
+  })();
 
   /* ---------------- Tabs / views ---------------- */
   var tabs = document.querySelectorAll('.tab');
