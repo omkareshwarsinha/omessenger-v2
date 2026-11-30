@@ -500,6 +500,22 @@ body.route-settings .list-pane, body.route-admin .list-pane { display:none; }
   body.route-chats.pane-content .list-pane{display:none}
 }
 
+/* Admin: on narrow screens the table becomes stacked cards. A single outer
+   scroller now owns vertical scrolling, so every user row and its ban/unban /
+   file-permission buttons are reachable without a nested scroll trap. */
+#contentPane .scroll-y{padding-bottom:24px}
+@media (max-width:700px){
+  .admin-section{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
+  .table-scroll{overflow-x:visible}
+  table.admin-table,table.admin-table tbody,table.admin-table tr,table.admin-table td{display:block;width:100%}
+  table.admin-table thead{display:none}
+  table.admin-table tr{margin:0 0 10px;padding:10px 12px;border:1px solid var(--divider);border-radius:14px;background:var(--glass)}
+  table.admin-table td{border-bottom:0;padding:3px 0}
+  table.admin-table td:last-child>div{justify-content:flex-start;flex-wrap:wrap;gap:6px}
+  .admin-stats{gap:8px}
+  .stat-card .num{font-size:22px}
+}
+
 /* Mobile/WebView sizing hardening: keep every pane inside the visible device viewport.
    The message list is the only vertical scroller in a chat pane; the shell itself
    never grows wider than the device and the composer remains visible above the keyboard. */
@@ -4099,7 +4115,7 @@ async function renderAdminTabBody(){
   var body = qs('#adminTabBody');
   if(tab === 'users'){
     body.innerHTML = '<div class="admin-toolbar"><div class="search-box">' + icon('discover') + '<input id="adminSearch" placeholder="Search users..."></div></div>' +
-      '<div class="scroll-y" id="adminUsersWrap" style="max-height:54vh"></div>';
+      '<div id="adminUsersWrap"></div>';
     qs('#adminSearch').addEventListener('input', debounce(function(){ loadAdminUsers(qs('#adminSearch').value.trim()); }, 350));
     loadAdminUsers('');
   } else if(tab === 'broadcast'){
@@ -4119,7 +4135,7 @@ async function renderAdminTabBody(){
     api('admin_file_settings',{}).then(function(r){ if(!r.ok) return; var x=r.data.settings; qs('#fileShareEnabled').checked=!!x.enabled; qs('#fileShareMax').value=Math.round(x.max_bytes/1048576); qs('#fileShareMimes').value=(x.allowed_mime_types||[]).join('\n'); });
     qs('#saveFileShare').addEventListener('click', async function(){ var m=qs('#fileShareMimes').value.split(/\s+/).filter(Boolean); var r=await api('admin_file_settings',{enabled:qs('#fileShareEnabled').checked,max_bytes:Number(qs('#fileShareMax').value)*1048576,allowed_mime_types:m}); if(r.ok) Toast.ok('File-sharing settings saved.'); else Toast.err(r.message||'Could not save settings.'); });
   } else if(tab === 'audit'){
-    body.innerHTML = '<div class="scroll-y" id="auditWrap" style="max-height:56vh"></div>';
+    body.innerHTML = '<div id="auditWrap"></div>';
     var res = await api('admin_audit_log', {});
     if(res.ok){
       qs('#auditWrap').innerHTML = res.data.logs.length ? res.data.logs.map(function(l){
