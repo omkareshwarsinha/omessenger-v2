@@ -40,9 +40,9 @@ verify_jwt = false   # Authentication is performed inside the function using the
 [functions.om-api.secrets]
 # Set real values with `supabase secrets set` / Dashboard -> Edge Functions.
 # Placeholders only — never commit real credentials.
-SUPABASE_URL = "https://YOUR_PROJECT.supabase.co"
-SUPABASE_SECRET_KEY = "sb_secret_REPLACE"
-SUPABASE_ANON_KEY = "sb_publishable_REPLACE"
+SB_URL = "https://YOUR_PROJECT.supabase.co"
+SB_SECRET_KEY = "sb_secret_REPLACE"
+SB_ANON_KEY = "sb_publishable_REPLACE"
 JWT_SECRET = "REPLACE_WITH_A_LONG_RANDOM_SERVER_SECRET"
 ALLOWED_ORIGINS = "https://YOUR_USERNAME.github.io,http://localhost:3000"
 ADMIN_USERNAME = "om@admin"

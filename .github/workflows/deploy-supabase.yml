@@ -66,7 +66,7 @@ jobs:
           if failed: raise SystemExit(1)
           PY
 
-      - name: Set Edge Function secrets
+      - name: Set Edge Function secrets (Management API)
         if: steps.creds.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -75,18 +75,28 @@ jobs:
           JSECRET: ${{ secrets.JWT_SECRET }}
           ANON: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          supabase secrets set --project-ref "$SUPABASE_PROJECT_REF" \
-            SUPABASE_URL="https://${SUPABASE_PROJECT_REF}.supabase.co" \
-            SUPABASE_SECRET_KEY="$SKEY" \
-            SUPABASE_ANON_KEY="$ANON" \
-            JWT_SECRET="$JSECRET" \
-            ALLOWED_ORIGINS="https://omkareshwarsinha.github.io,https://omkareshwarsinha.github.io/omessenger-v2,http://localhost:3000" \
-            ADMIN_USERNAME="om@admin" \
-            ADMIN_EMAIL="omkareshwarsinha6@gmail.com" \
-            FILE_STORAGE_BUCKET="omessenger-files" \
-            UPLOAD_MAX_BYTES="10485760" \
-            REQUIRE_TERMS_ACCEPT="true" \
-            PUSH_PROVIDER="none"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          ref=os.environ['SUPABASE_PROJECT_REF']; tok=os.environ['SUPABASE_ACCESS_TOKEN']
+          values=[
+            ('SB_URL', f'https://{ref}.supabase.co'),
+            ('SB_SECRET_KEY', os.environ['SKEY']),
+            ('SB_ANON_KEY', os.environ['ANON']),
+            ('JWT_SECRET', os.environ['JSECRET']),
+            ('ALLOWED_ORIGINS', 'https://omkareshwarsinha.github.io,https://omkareshwarsinha.github.io/omessenger-v2,http://localhost:3000'),
+            ('ADMIN_USERNAME', 'om@admin'),
+            ('ADMIN_EMAIL', 'omkareshwarsinha6@gmail.com'),
+            ('FILE_STORAGE_BUCKET', 'omessenger-files'),
+            ('UPLOAD_MAX_BYTES', '10485760'),
+            ('REQUIRE_TERMS_ACCEPT', 'true'),
+            ('PUSH_PROVIDER', 'none'),
+          ]
+          body=[{'name':k,'value':v} for k,v in values]
+          req=urllib.request.Request(f'https://api.supabase.com/v1/projects/{ref}/secrets',
+              data=json.dumps(body).encode(), method='POST',
+              headers={'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+          with urllib.request.urlopen(req,timeout=60) as r: print('secrets HTTP',r.status)
+          PY
 
       - name: Deploy om-api Edge Function
         if: steps.creds.outputs.ready == 'true'

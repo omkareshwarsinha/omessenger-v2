@@ -79,8 +79,8 @@ Then run the `Deploy Supabase backend` workflow. It will:
 `supabase functions deploy om-api --no-verify-jwt` → live `health` check.
 
 Function secrets must also be set (Dashboard → Edge Functions → Secrets, or
-`supabase secrets set`): `SUPABASE_SECRET_KEY`, `JWT_SECRET`,
-`SUPABASE_ANON_KEY`, `SUPABASE_URL`, `ALLOWED_ORIGINS` (add the Pages origin
+Management API): `SB_SECRET_KEY`, `JWT_SECRET`,
+`SB_ANON_KEY`, `SB_URL`, `ALLOWED_ORIGINS` (add the Pages origin
 `https://omkareshwarsinha.github.io`), `ADMIN_USERNAME`, `ADMIN_EMAIL`.
 
 ## Live test artifacts

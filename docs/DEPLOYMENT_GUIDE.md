@@ -60,10 +60,10 @@ Set **server-only** secrets (never in GitHub frontend variables):
 
 ```bash
 supabase secrets set \
-  SUPABASE_URL=https://<PROJECT>.supabase.co \
-  SUPABASE_SECRET_KEY=<service-role-or-secret-key> \
+  SB_URL=https://<PROJECT>.supabase.co \
+  SB_SECRET_KEY=<service-role-or-secret-key> \
   JWT_SECRET=<long-random-secret> \
-  SUPABASE_ANON_KEY=<publishable-key> \
+  SB_ANON_KEY=<publishable-key> \
   ALLOWED_ORIGINS=https://<user>.github.io,https://<user>.github.io/<repo> \
   ADMIN_USERNAME=om@admin \
   ADMIN_EMAIL=<your-admin-email> \

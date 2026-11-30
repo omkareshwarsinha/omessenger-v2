@@ -6,10 +6,12 @@
 import { env } from './util.ts';
 
 function base(): string {
-  return env('SUPABASE_URL', '').replace(/\/$/, '');
+  // Supabase forbids secret names beginning with SUPABASE_, so Edge Function
+  // secrets use SB_*. The older names remain as a local-dev fallback.
+  return (env('SB_URL', '') || env('SUPABASE_URL', '')).replace(/\/$/, '');
 }
 function key(): string {
-  return env('SUPABASE_SECRET_KEY', '') || env('SUPABASE_SERVICE_ROLE_KEY', '');
+  return env('SB_SECRET_KEY', '') || env('SUPABASE_SECRET_KEY', '') || env('SUPABASE_SERVICE_ROLE_KEY', '');
 }
 function headers(extra: Record<string, string> = {}): Record<string, string> {
   return Object.assign({
