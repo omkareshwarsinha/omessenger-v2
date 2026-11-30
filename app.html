@@ -881,6 +881,17 @@ window.OM_registerFcmToken = function(token){
   try { localStorage.setItem('om_pending_fcm_token', token); } catch(e){}
   if(State.token) api('set_fcm_token', { fcm_token: token, platform: 'android' }).catch(function(){});
 };
+/** Register the native ntfy topic (Android shell) with the server so the
+    Edge Function can publish data-only notifications for background delivery. */
+async function registerPushTopic(){
+  if(!OmBridge.available()) return;
+  try {
+    var topic = await OmBridge.call('getPushTopic', {}, 3000);
+    if(topic && typeof topic === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(topic)){
+      await api('set_push_topic', { push_topic: topic });
+    }
+  } catch(e){ console.warn('[OM] push topic registration skipped', e); }
+}
 function flushPendingFcmToken(){
   var token;
   try { token = localStorage.getItem('om_pending_fcm_token'); } catch(e){ token = null; }
@@ -4709,6 +4720,7 @@ async function main(){
     flushPendingFcmToken(); // a topic may have arrived natively before login finished
     renderShell();
     if(window.OmPush) OmPush.init().catch(function(){});
+    registerPushTopic().catch(function(){});
     Connectivity.init();
     qs('#jarvisOrb').addEventListener('click', function(){ Jarvis.toggle(); });
     await KeyManager.ensureLocalKeypair();

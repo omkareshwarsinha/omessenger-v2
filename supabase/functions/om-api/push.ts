@@ -54,6 +54,36 @@ export async function unsubscribe(userId: string, endpoint: string): Promise<voi
     'user_id=eq.' + enc(userId) + '&endpoint=eq.' + enc(String(endpoint).slice(0, 2000)));
 }
 
+/**
+ * The Android shell uses ntfy.sh with a random, per-install topic stored in
+ * users.push_topic. Publishing a data-only JSON message gives real background
+ * notifications without any Firebase credentials. The topic is unguessable;
+ * no ciphertext, token or secret is ever included in the payload.
+ */
+export async function notifyNtfy(userId: string, payload: any): Promise<boolean> {
+  const userRow = await sb.query('users', 'id=eq.' + enc(userId) + '&select=push_topic&limit=1');
+  if (userRow.status >= 400 || !Array.isArray(userRow.data) || !userRow.data.length) return false;
+  const topic = String(userRow.data[0].push_topic || '').trim();
+  if (!/^[A-Za-z0-9_-]{8,200}$/.test(topic)) return false;
+  const message = JSON.stringify({
+    type: String(payload.type || 'message'),
+    from_username: String(payload.from_username || payload.title || 'New message').slice(0, 80),
+    message_id: String(payload.tag || payload.message_id || '').slice(0, 120),
+  });
+  try {
+    const r = await fetch('https://ntfy.sh/' + encodeURIComponent(topic), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Title': 'OmessengeR' },
+      body: message,
+      signal: AbortSignal.timeout(10000),
+    });
+    return r.ok;
+  } catch (e) {
+    console.error('[OM push] ntfy failed — ' + (e && (e as any).message || e));
+    return false;
+  }
+}
+
 /** Send a notification to every subscription belonging to a user. */
 export async function notifyUser(userId: string, payload: any): Promise<number> {
   if (!configure()) return 0;
@@ -74,5 +104,6 @@ export async function notifyUser(userId: string, payload: any): Promise<number> 
       }
     }
   }
+  try { await notifyNtfy(userId, payload); } catch (e) { console.error('[OM push] ntfy skipped — ' + e); }
   return sent;
 }

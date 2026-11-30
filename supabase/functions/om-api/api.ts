@@ -637,6 +637,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
       try {
         await push.notifyUser(recipientId, {
+          type: 'message', from_username: user.username || 'New message',
           title: user.display_name || user.username || 'OmessengeR',
           body: 'New encrypted message',
           url: 'app.html#/chat/' + user.id,
@@ -1052,6 +1053,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
           for (const m of (Array.isArray(members.data) ? members.data : [])) {
             if (m.user_id === user.id) continue;
             await push.notifyUser(m.user_id, {
+              type: 'group_message', from_username: user.username || 'Someone',
               title: (user.display_name || user.username || 'Someone') + ' in ' + title,
               body: 'New encrypted group message',
               url: 'app.html#/group/' + gid,
