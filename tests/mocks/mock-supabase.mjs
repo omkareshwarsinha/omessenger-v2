@@ -8,7 +8,7 @@ import http from 'node:http';
 const TABLES = [
   'users', 'messages', 'group_messages', 'groups', 'group_members', 'follows',
   'device_identity', 'typing_indicators', 'broadcasts', 'audit_logs', 'reports',
-  'om_file_settings', 'om_file_attachments', 'om_rate_limits',
+  'om_file_settings', 'om_file_attachments', 'om_rate_limits', 'om_push_subscriptions',
 ];
 
 function splitTop(s, sep = ',') {
@@ -103,6 +103,26 @@ export async function startMockSupabase({ port = 0 } = {}) {
 
       // ---- PostgREST ----
       if (parts[0] === 'rest' && parts[1] === 'v1') {
+        if (parts[2] === 'rpc') {
+          const chunks = [];
+          for await (const c of req) chunks.push(c);
+          const args = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+          if (parts[3] === 'om_rate_limit') {
+            const key = String(args.p_key);
+            const limit = Number(args.p_limit);
+            const win = Number(args.p_window_seconds) * 1000;
+            const now = Date.now();
+            const row = db.om_rate_limits.find((r) => r.key === key);
+            if (!row || now - new Date(row.window_start).getTime() >= win) {
+              db.om_rate_limits = db.om_rate_limits.filter((r) => r.key !== key);
+              db.om_rate_limits.push({ key, window_start: new Date(now).toISOString(), count: 1 });
+              return send(200, true);
+            }
+            row.count += 1;
+            return send(200, row.count <= limit);
+          }
+          return send(404, { message: 'unknown rpc ' + parts[3] });
+        }
         const table = parts[2];
         if (!db[table]) return send(404, { message: 'table not found: ' + table });
         const entries = [...url.searchParams.entries()];

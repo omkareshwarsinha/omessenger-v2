@@ -22,7 +22,8 @@ or rewrites existing data.
 | `reports` | User reports (status counted in admin stats) |
 | `om_file_settings` | Single row `id=1`: enabled, max bytes, MIME allow-list |
 | `om_file_attachments` | Metadata for private-bucket objects |
-| `om_rate_limits` | Optional DB-backed rate limiter used by `om_rate_limit()` RPC |
+| `om_rate_limits` | DB-backed rate limiter used by `om_rate_limit()` RPC |
+| `om_push_subscriptions` | Web Push endpoints + p256dh/auth keys per user/device |
 
 ## users
 

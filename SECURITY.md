@@ -26,6 +26,7 @@ from GitHub Actions **Variables** (public) or `.env.public`.
 | `GOOGLE_WEB_CLIENT_ID` | Edge Function secret | verifies Google ID tokens server-side |
 | `ADMIN_USERNAME`, `ADMIN_EMAIL` | Edge Function secret | reserves the admin identity at registration |
 | `AI_API_KEY` | Edge Function secret | optional AI proxy |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Edge Function secret | Web Push signing; private key never leaves the server |
 
 Never place these in frontend files, source maps, logs, GitHub Variables used
 by the Pages build, or the final ZIP. `.env` is git-ignored and `.env.example`

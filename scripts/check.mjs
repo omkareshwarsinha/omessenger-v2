@@ -61,7 +61,8 @@ note(called.size + ' frontend actions checked against ' + implemented.size + ' i
 // 4. No privileged credentials in browser-shipped files -----------------------
 console.log('Secret scan (browser-shipped files)');
 const shipped = ['index.html', 'app.html', '404.html', 'legal.css', 'acceptable-use.html',
-  'privacy.html', 'security.html', 'terms.html', 'assets/js/om-config.js'];
+  'privacy.html', 'security.html', 'terms.html', 'sw.js',
+  'assets/js/om-config.js', 'assets/js/om-push.js'];
 const secretRe = /(sb_secret_[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
 for (const file of shipped) {
   const hits = read(file).match(secretRe);

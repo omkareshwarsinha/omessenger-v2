@@ -5,7 +5,8 @@
   "type": "module",
   "description": "OmessengeR 2.0 — GitHub Pages frontend + Supabase Edge Function backend. Development tooling only; no runtime server is required.",
   "imports": {
-    "#bcrypt": "bcryptjs"
+    "#bcrypt": "bcryptjs",
+    "#webpush": "web-push"
   },
   "scripts": {
     "configure": "node scripts/configure.mjs",
@@ -14,7 +15,8 @@
     "test:live": "node tests/integration/live.mjs"
   },
   "devDependencies": {
-    "bcryptjs": "3.0.3"
+    "bcryptjs": "3.0.3",
+    "web-push": "^3.6.7"
   },
   "engines": {
     "node": ">=20"

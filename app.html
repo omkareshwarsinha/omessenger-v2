@@ -39,6 +39,7 @@
      RealtimeEngine.init() no-ops straight back to the polling that already works today. -->
 <!-- Public, deploy-time configuration (Edge Function URL + publishable key). -->
 <script src="assets/js/om-config.js"></script>
+<script src="assets/js/om-push.js"></script>
 <script src="assets/omcrypto_v2.js?v=3.0.0"></script>
 <script src="assets/om_v2_glue.js?v=3.0.0"></script>
 <script src="assets/om_realtime.js?v=3.0.0"></script>
@@ -3612,6 +3613,12 @@ function renderSettings(){
           '<label class="accent-custom" title="Custom accent">Custom <input id="accentCustom" type="color" value="#7C6FF0" aria-label="Custom accent color"></label>' +
         '</div>' +
       '</div>' +
+      '<div class="settings-section"><h4>Notifications</h4><div class="settings-card" style="padding:14px">' +
+        '<div class="si-label">Real-time message alerts</div>' +
+        '<div class="si-sub" id="pushStatus">Checking…</div>' +
+        '<button class="btn btn-primary" id="pushEnableBtn" style="width:100%;margin-top:10px">' + icon('bell') + ' Enable notifications</button>' +
+        '<button class="btn btn-ghost" id="pushDisableBtn" style="width:100%;margin-top:6px">Disable notifications</button>' +
+      '</div></div>' +
       '<div class="settings-section"><h4>Security</h4><div class="settings-card"><div class="settings-item">' +
         '<div><div class="si-label">Your keys live only on this device</div><div class="si-sub">Messages are encrypted in this browser before they ever reach the server.</div></div>' + icon('lock') +
       '</div>' +
@@ -3650,6 +3657,7 @@ function renderSettings(){
       Session.logout(true);
     });
   });
+  if(window.OmPush) OmPush.initUI();
   qs('#saveProfileBtn').addEventListener('click', async function(){
     var dn = qs('#stDisplayName').value.trim(), ab = qs('#stAbout').value.trim();
     var res = await api('update_profile', { display_name: dn, about: ab });
@@ -4700,6 +4708,7 @@ async function main(){
     if(typeof OmV2Glue !== 'undefined') OmV2Glue.init(State.user.id); // replay guard + key pins are per signed-in user
     flushPendingFcmToken(); // a topic may have arrived natively before login finished
     renderShell();
+    if(window.OmPush) OmPush.init().catch(function(){});
     Connectivity.init();
     qs('#jarvisOrb').addEventListener('click', function(){ Jarvis.toggle(); });
     await KeyManager.ensureLocalKeypair();

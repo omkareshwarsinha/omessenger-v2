@@ -9,6 +9,7 @@
 import * as sb from './sb.ts';
 import * as jwt from './jwt.ts';
 import * as bc from './bcrypt.ts';
+import * as push from './push.ts';
 import {
   env, nowIso, enc, clean, convId, generateRecoveryPhrase, normalizePhrase,
   newId, newRid, validRid, safeSearchTerm, CIPHER_RE, publicUser, rateLimit,
@@ -147,6 +148,28 @@ async function canMessage(a: any, b: any): Promise<boolean> {
   return hasAcceptedFollow(a.id, b.id);
 }
 
+/**
+ * Strict, shared rate limiting via the atomic Postgres RPC from migration 0003.
+ * Falls back to the in-process limiter if the RPC is unavailable, so a limiter
+ * outage never becomes an availability outage.
+ */
+async function allow(ctx: ApiContext, key: string, limit: number, windowSeconds: number): Promise<boolean> {
+  try {
+    const r = await sb.rpc('om_rate_limit', {
+      p_key: key,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+    });
+    if (r.status >= 200 && r.status < 300) {
+      if (typeof r.data === 'boolean') return r.data;
+      if (Array.isArray(r.data) && typeof r.data[0] === 'boolean') return r.data[0];
+    }
+  } catch (e) {
+    console.error('[OM ' + ctx.rid + '] rate-limit RPC failed — ' + e);
+  }
+  return rateLimit(key, limit, windowSeconds);
+}
+
 async function logAudit(actor: any, target: any, action: string, details: any): Promise<void> {
   await sb.insert('audit_logs', {
     id: newId(), actor_id: actor, admin_id: actor, target_id: target || null, action,
@@ -265,9 +288,26 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       return ok({ enabled: false }, '', 200, ctx.rid);
     }
 
+    // ---- Web Push ----
+    if (A === 'push_config') {
+      return ok({ enabled: push.isConfigured(), public_key: push.publicKey() }, '', 200, ctx.rid);
+    }
+    if (A === 'push_subscribe') {
+      const user = await requireAuth(ctx);
+      const written = await push.subscribe(user.id, ctx.body.subscription || ctx.body);
+      return written
+        ? ok(null, 'Notifications enabled.', 200, ctx.rid)
+        : fail('Could not save this notification device.', null, 200, ctx.rid);
+    }
+    if (A === 'push_unsubscribe') {
+      const user = await requireAuth(ctx);
+      await push.unsubscribe(user.id, String(p('endpoint') || ''));
+      return ok(null, 'Notifications disabled.', 200, ctx.rid);
+    }
+
     // ---- auth ----
     if (A === 'register') {
-      if (!rateLimit('register_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'register_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again in a few minutes.', null, 200, ctx.rid);
       if (env('REQUIRE_TERMS_ACCEPT', 'true') !== 'false' && p('accept_terms') !== 'yes') {
         return fail('Please accept the Terms of Service and Privacy Policy to create an account.', null, 200, ctx.rid);
       }
@@ -303,10 +343,10 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     }
 
     if (A === 'login') {
-      if (!rateLimit('login_' + ctx.clientIp, 8, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'login_' + ctx.clientIp, 8, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
       const username = clean(p('username')).toLowerCase();
       const password = String(p('password') || '');
-      if (!rateLimit('loginu_' + username, 20, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'loginu_' + username, 20, 900)) return fail('Too many login attempts. Try again in a few minutes.', null, 200, ctx.rid);
       const [, rows] = await sb.strictQuery('users', 'username_lower=eq.' + enc(username) + '&select=*&limit=1');
       const candidate = rows[0] || { password_hash: '$2a$10$8kgaQbp4K0dtoRQg9R457OcNx7P.qB7Q28O4UR2gjVU8s37q9WJ1e' };
       const matched = await bc.compare(password, candidate.password_hash || '');
@@ -328,7 +368,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     }
 
     if (A === 'recover') {
-      if (!rateLimit('recover_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'recover_' + ctx.clientIp, 5, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
       const username = clean(p('username')).toLowerCase();
       const phrase = String(p('recovery_phrase') || '');
       const newPassword = String(p('new_password') || '');
@@ -355,7 +395,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     }
 
     if (A === 'google_auth') {
-      if (!rateLimit('google_auth_' + ctx.clientIp, 12, 900)) return fail('Too many Google sign-in attempts. Try again later.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'google_auth_' + ctx.clientIp, 12, 900)) return fail('Too many Google sign-in attempts. Try again later.', null, 200, ctx.rid);
       const idToken = String(p('credential') || p('id_token') || '');
       if (!env('GOOGLE_WEB_CLIENT_ID', '')) return fail('Google sign-in is not configured.', null, 200, ctx.rid);
       const info = await verifyGoogleToken(idToken);
@@ -387,7 +427,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     }
 
     if (A === 'google_complete') {
-      if (!rateLimit('google_complete_' + ctx.clientIp, 8, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'google_complete_' + ctx.clientIp, 8, 900)) return fail('Too many attempts. Try again later.', null, 200, ctx.rid);
       const onboarding = await jwt.verify(p('onboarding_token'));
       if (!onboarding || onboarding.purpose !== 'google_onboarding' || !onboarding.google_sub) {
         return fail('Google onboarding session expired. Start again.', null, 200, ctx.rid);
@@ -491,7 +531,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     // ---- social ----
     if (A === 'users_search') {
       const user = await requireAuth(ctx);
-      if (!rateLimit('search_' + user.id, 30, 60)) return fail('Too many searches. Please wait a moment.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'search_' + user.id, 30, 60)) return fail('Too many searches. Please wait a moment.', null, 200, ctx.rid);
       const q = safeSearchTerm(p('q'));
       if (!q) return ok({ users: [] }, '', 200, ctx.rid);
       const r = await sb.query('users', 'username_lower=ilike.*' + enc(q) + '*&select=*&limit=20');
@@ -577,7 +617,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
 
     if (A === 'message_send') {
       const user = await requireAuth(ctx);
-      if (!rateLimit('msg_' + user.id, 30, 60)) return fail('You are sending messages too fast.', null, 200, ctx.rid);
+      if (!await allow(ctx, 'msg_' + user.id, 30, 60)) return fail('You are sending messages too fast.', null, 200, ctx.rid);
       const recipientId = clean(p('recipient_id'));
       const ciphertext = String(p('ciphertext') || '');
       if (!recipientId || !ciphertext) return fail('Missing recipient or content.', null, 200, ctx.rid);
@@ -595,6 +635,14 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       };
       const [written, inserted] = await sb.strictInsert('messages', row);
       if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
+      try {
+        await push.notifyUser(recipientId, {
+          title: user.display_name || user.username || 'OmessengeR',
+          body: 'New encrypted message',
+          url: 'app.html#/chat/' + user.id,
+          tag: 'dm-' + row.id,
+        });
+      } catch (e) { console.error('[OM ' + ctx.rid + '] push failed — ' + e); }
       return ok({ message: inserted[0] }, '', 200, ctx.rid);
     }
 
@@ -991,11 +1039,27 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         if (groups.length && groups[0].announce_only && mem[0].role !== 'admin') {
           return fail('Only admins can post in this group.', null, 200, ctx.rid);
         }
+        const msgId = newId();
         const [written, inserted] = await sb.strictInsert('group_messages', {
-          id: newId(), group_id: gid, sender_id: user.id, ciphertext: text,
+          id: msgId, group_id: gid, sender_id: user.id, ciphertext: text,
           msg_type: 'text', created_at: nowIso(),
         });
-        return written ? ok({ message: inserted[0] }, '', 200, ctx.rid) : fail('Message failed to send.', null, 200, ctx.rid);
+        if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
+        try {
+          const members = await sb.query('group_members', 'group_id=eq.' + enc(gid) + '&status=eq.active&select=user_id');
+          const group = await sb.query('groups', 'id=eq.' + enc(gid) + '&select=name&limit=1');
+          const title = (Array.isArray(group.data) && group.data[0] && group.data[0].name) || 'Group message';
+          for (const m of (Array.isArray(members.data) ? members.data : [])) {
+            if (m.user_id === user.id) continue;
+            await push.notifyUser(m.user_id, {
+              title: (user.display_name || user.username || 'Someone') + ' in ' + title,
+              body: 'New encrypted group message',
+              url: 'app.html#/group/' + gid,
+              tag: 'group-' + msgId,
+            });
+          }
+        } catch (e) { console.error('[OM ' + ctx.rid + '] group push failed — ' + e); }
+        return ok({ message: inserted[0] }, '', 200, ctx.rid);
       }
       const r = await sb.query('group_messages', 'group_id=eq.' + enc(gid) + '&select=*&order=created_at.asc&limit=200');
       return ok({ messages: Array.isArray(r.data) ? r.data : [], activities: [] }, '', 200, ctx.rid);

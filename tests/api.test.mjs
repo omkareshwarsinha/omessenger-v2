@@ -356,6 +356,8 @@ test('sensitive endpoints are rate limited', async () => {
   }
   assert.equal(results.filter(Boolean).length, 30);
   assert.equal(results[30], false);
+  assert.ok(mock.db.om_rate_limits.some((r) => r.key.startsWith('msg_') && r.count >= 31),
+    'DB-backed om_rate_limit RPC should have recorded the attempts');
 });
 
 test('health never leaks the service-role key or JWT secret', async () => {
@@ -363,6 +365,18 @@ test('health never leaks the service-role key or JWT secret', async () => {
   const text = JSON.stringify(r.body);
   assert.ok(!text.includes('test-service-role-key'));
   assert.ok(!text.includes(process.env.JWT_SECRET));
+});
+
+test('push config is honest when VAPID keys are absent; subscribe stores a device', async () => {
+  const cfg = await call('push_config');
+  assert.equal(cfg.body.ok, true);
+  assert.equal(cfg.body.data.enabled, false);
+  const a = await register('pushuser');
+  const sub = await call('push_subscribe', {
+    subscription: { endpoint: 'https://push.example/demo', keys: { p256dh: 'abc', auth: 'def' } },
+  }, a.token);
+  assert.equal(sub.body.ok, true);
+  assert.equal(mock.db.om_push_subscriptions.length, 1);
 });
 
 test('admin stats returns the flat fields the shipped UI reads', async () => {

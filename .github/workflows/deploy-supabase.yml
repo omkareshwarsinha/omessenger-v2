@@ -69,6 +69,8 @@ jobs:
           SKEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           JSECRET: ${{ secrets.JWT_SECRET }}
           ANON: ${{ secrets.SUPABASE_ANON_KEY }}
+          VAPID_PUB: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIV: ${{ secrets.VAPID_PRIVATE_KEY }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -84,7 +86,10 @@ jobs:
             ('FILE_STORAGE_BUCKET', 'omessenger-files'),
             ('UPLOAD_MAX_BYTES', '10485760'),
             ('REQUIRE_TERMS_ACCEPT', 'true'),
-            ('PUSH_PROVIDER', 'none'),
+            ('PUSH_PROVIDER', 'webpush'),
+            ('VAPID_PUBLIC_KEY', os.environ['VAPID_PUB']),
+            ('VAPID_PRIVATE_KEY', os.environ['VAPID_PRIV']),
+            ('VAPID_SUBJECT', 'mailto:admin@omniiintell.example'),
           ]
           body=[{'name':k,'value':v} for k,v in values]
           req=urllib.request.Request(f'https://api.supabase.com/v1/projects/{ref}/secrets',
@@ -109,6 +114,7 @@ jobs:
             -F "file=@jwt.ts;filename=jwt.ts" \
             -F "file=@bcrypt.ts;filename=bcrypt.ts" \
             -F "file=@util.ts;filename=util.ts" \
+            -F "file=@push.ts;filename=push.ts" \
             -F "file=@deno.json;filename=deno.json" \
             -F 'metadata={"name":"om-api","verify_jwt":false,"entrypoint_path":"index.ts"}'
 

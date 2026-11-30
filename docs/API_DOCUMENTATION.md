@@ -118,6 +118,25 @@ Object paths are private; changing a URL/path does not grant access.
 `admin_delete_user`, `admin_broadcast`, `admin_device_list`,
 `admin_device_set_trust`, `admin_file_settings`, `admin_file_user_permission`.
 
+## Web Push
+
+- `push_config` (public) → `{enabled, public_key}` — VAPID public key.
+- `push_subscribe` (`subscription:{endpoint,keys:{p256dh,auth}}`) — stores the
+  device subscription for the signed-in user.
+- `push_unsubscribe` (`endpoint`) — removes it.
+
+New direct and group messages send a push notification to every subscribed
+participant. `sw.js` displays it and opens the right conversation on tap.
+VAPID private key is a server-only secret and never reaches the browser.
+
+## Rate limiting
+
+Limits are enforced atomically by the `om_rate_limit` Postgres RPC from
+migration 0003 (with an in-process fallback if the RPC is unavailable).
+Limits: register 5/15 min per IP, login 8/15 min per IP plus 20/15 min per
+username, recovery 5/15 min, Google 12/8 per 15 min, search 30/min per user,
+messaging 30/min per user. A `429` is handled gracefully by the UI.
+
 ## Optional integrations
 
 `ai_list_models` → `{models}` (empty when unconfigured). `ai_chat`
