@@ -304,6 +304,15 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       await push.unsubscribe(user.id, String(p('endpoint') || ''));
       return ok(null, 'Notifications disabled.', 200, ctx.rid);
     }
+    if (A === 'push_test') {
+      const user = await requireAuth(ctx);
+      const row = await sb.query('users', 'id=eq.' + enc(user.id) + '&select=push_topic&limit=1');
+      const sent = await push.notifyNtfy(user.id, {
+        type: 'message', from_username: 'OmessengeR test', tag: 'test-' + newId(),
+      });
+      return ok({ sent, topic: row.data && row.data[0] && row.data[0].push_topic, status: row.status, error: push.lastNtfyError },
+        sent ? 'Test notification published.' : 'No notification topic configured.', 200, ctx.rid);
+    }
 
     // ---- auth ----
     if (A === 'register') {

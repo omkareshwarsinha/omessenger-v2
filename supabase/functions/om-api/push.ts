@@ -60,7 +60,9 @@ export async function unsubscribe(userId: string, endpoint: string): Promise<voi
  * notifications without any Firebase credentials. The topic is unguessable;
  * no ciphertext, token or secret is ever included in the payload.
  */
+export let lastNtfyError = '';
 export async function notifyNtfy(userId: string, payload: any): Promise<boolean> {
+  lastNtfyError = '';
   const userRow = await sb.query('users', 'id=eq.' + enc(userId) + '&select=push_topic&limit=1');
   if (userRow.status >= 400 || !Array.isArray(userRow.data) || !userRow.data.length) return false;
   const topic = String(userRow.data[0].push_topic || '').trim();
@@ -75,18 +77,28 @@ export async function notifyNtfy(userId: string, payload: any): Promise<boolean>
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Title': 'OmessengeR' },
       body: message,
-      signal: AbortSignal.timeout(10000),
     });
-    return r.ok;
+    if (!r.ok) {
+      lastNtfyError = 'ntfy HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200);
+      console.error('[OM push] ntfy rejected — ' + lastNtfyError);
+      return false;
+    }
+    return true;
   } catch (e) {
-    console.error('[OM push] ntfy failed — ' + (e && (e as any).message || e));
+    lastNtfyError = String(e && (e as any).message || e);
+    console.error('[OM push] ntfy failed — ' + lastNtfyError);
     return false;
   }
 }
 
 /** Send a notification to every subscription belonging to a user. */
 export async function notifyUser(userId: string, payload: any): Promise<number> {
-  if (!configure()) return 0;
+  // ntfy (Android shell) is independent of Web Push/VAPID, so publish it first
+  // and never let a Web Push misconfiguration block it.
+  try { await notifyNtfy(userId, payload); } catch (e) { console.error('[OM push] ntfy skipped — ' + e); }
+  let configured = false;
+  try { configured = configure(); } catch (e) { console.error('[OM push] VAPID setup failed — ' + e); return 0; }
+  if (!configured) return 0;
   const r = await sb.query('om_push_subscriptions', 'user_id=eq.' + enc(userId) + '&select=endpoint,p256dh,auth');
   if (r.status >= 400 || !Array.isArray(r.data)) return 0;
   let sent = 0;
@@ -104,6 +116,5 @@ export async function notifyUser(userId: string, payload: any): Promise<number> 
       }
     }
   }
-  try { await notifyNtfy(userId, payload); } catch (e) { console.error('[OM push] ntfy skipped — ' + e); }
   return sent;
 }
