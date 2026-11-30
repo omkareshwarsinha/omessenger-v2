@@ -54,10 +54,13 @@ allowed origin and lists all headers.
 - The legacy groups schema uses uuid ids / `created_by` / no `name`; migration
   `0004_legacy_schema_compat.sql` adds the missing columns additively, and
   writes include both legacy and new column names.
-- Google Sign-In is still **not configured**: no Google client ID exists. It
-  will work after `GOOGLE_WEB_CLIENT_ID` (function secret) and
-  `PUBLIC_GOOGLE_CLIENT_ID` (GitHub Variable) are set with an OAuth Web client
-  ID whose authorized JavaScript origin is the Pages URL.
+- Google Sign-In is now **configured**: the client ID from the existing Google
+  Cloud project is set as `GOOGLE_WEB_CLIENT_ID` (function secret) and
+  `PUBLIC_GOOGLE_CLIENT_ID` (GitHub Variable), and the live `google_config`
+  action returns `enabled: true` with that ID. The deployed
+  `assets/js/om-config.js` contains it as public config. Final user-side check
+  (button appears, consent flow completes) still requires a real browser with
+  the Google account added as a test user if the consent screen is in Testing.
 
 ### Credential handling
 
