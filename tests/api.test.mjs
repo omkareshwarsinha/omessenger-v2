@@ -364,3 +364,14 @@ test('health never leaks the service-role key or JWT secret', async () => {
   assert.ok(!text.includes('test-service-role-key'));
   assert.ok(!text.includes(process.env.JWT_SECRET));
 });
+
+test('admin stats returns the flat fields the shipped UI reads', async () => {
+  const adminLogin = await call('login', { username: 'om@admin', password: 'AdminPassword123!' });
+  assert.equal(adminLogin.body.ok, true);
+  const r = await call('admin_stats', {}, adminLogin.body.data.token);
+  assert.equal(r.body.ok, true);
+  for (const key of ['total_users', 'total_messages', 'banned_users', 'open_reports']) {
+    assert.equal(typeof r.body.data[key], 'number', key + ' must be numeric');
+  }
+  assert.equal(typeof r.body.data.stats.users, 'number');
+});

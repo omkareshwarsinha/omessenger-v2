@@ -825,12 +825,19 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
           sb.query('messages', 'select=id'),
           sb.query('reports', 'status=eq.open&select=id'),
         ]);
+        const totalUsers = (users.data || []).length;
+        const totalMessages = (messages.data || []).length;
+        const openReports = (reports.data || []).length;
+        const bannedUsers = (users.data || []).filter((u: any) =>
+          !!u.banned_permanent || (u.banned_until && new Date(u.banned_until) > new Date())).length;
+        // The shipped UI reads res.data.total_users etc.; keep the nested
+        // `stats` object too for other clients.
         return ok({
-          stats: {
-            users: (users.data || []).length,
-            messages: (messages.data || []).length,
-            open_reports: (reports.data || []).length,
-          },
+          stats: { users: totalUsers, messages: totalMessages, banned_users: bannedUsers, open_reports: openReports },
+          total_users: totalUsers,
+          total_messages: totalMessages,
+          banned_users: bannedUsers,
+          open_reports: openReports,
         }, '', 200, ctx.rid);
       }
       if (A === 'admin_users') {
