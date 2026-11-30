@@ -1,4 +1,4 @@
-# Live status — verified 2026-11-29
+# Live status — verified 2026-11-30
 
 ## Frontend: LIVE ✅
 
@@ -10,84 +10,59 @@
 | CI | PASS (`node scripts/check.mjs`, 30/30 tests) |
 | Pages deploy workflow | PASS |
 | `/` and `/app.html` | HTTP 200 |
-| Deployed API base | `https://sdvhghrcoikbepqwksvl.supabase.co/functions/v1/om-api` |
-| Deployed CSP origin | same Supabase host (configured) |
 
-## Backend: BLOCKED ⚠️
+## Backend: LIVE ✅
 
-### Why the browser shows "Network error" while online
+| Item | Value |
+|------|-------|
+| Supabase project | `sdvhghrcoikbepqwksvl` (OmessengeR, ap-south-1) |
+| Function | `om-api`, version `2.0.0-github-pages`, `verify_jwt=false` |
+| Health | `{"ok":true,"db":true,"files":{"ready":true,...}}` |
+| CORS | `Access-Control-Allow-Origin: https://omkareshwarsinha.github.io` echoed; full allow-header list |
+| Migrations | 0000–0004 applied via Management API; RLS enabled on all tables |
+| Bucket | `omessenger-files`, `public=false` |
 
-The deployed `backup-edge-v1` function sends:
+### Why the earlier "Network error" happened
 
-```
-Access-Control-Allow-Origin: null
-Access-Control-Allow-Headers: authorization,content-type,x-auth-token
-```
+The old `backup-edge-v1` function returned `Access-Control-Allow-Origin: null`
+and didn't allow the app's headers, so the browser rejected the response.
+curl worked because it ignores CORS. The deployed `om-api` now echoes the
+allowed origin and lists all headers.
 
-for requests from `https://omkareshwarsinha.github.io`. It also does not allow
-the `X-Request-ID`/`Accept` headers the app sends, so the browser's preflight
-fails and `fetch()` rejects. curl "works" because curl ignores CORS — that is
-why the API looked alive from the shell but the login screen reported a network
-error on a real phone. Our `om-api` function implements the correct origin
-echo and full allow-header list, but it is not deployed yet (see below).
-
-`google_config` returns `Unauthorized` on the old function, which is why the
-login screen showed "Google Sign-In setup is pending". The UI now reports the
-real situation instead of that misleading text.
-
-The Supabase project has an **older, partial** Edge Function deployed that
-reports `version: "backup-edge-v1"`. It is not our `om-api` implementation.
-Live probe against it (13 checks):
+### Live probe (real Supabase, 2026-11-30) — 16/16 PASS
 
 | Check | Result |
 |-------|--------|
 | health | PASS |
-| register (two throwaway accounts) | PASS |
+| register two throwaway accounts | PASS |
 | login | PASS |
 | session restore (`me`) | PASS |
 | user search | PASS |
-| DM blocked before follow | PASS |
-| follow request / list / accept | **FAIL** — "Action not yet ported to backup API" |
-| DM send / history | **FAIL** — "Accepted connection required" (no follow API) |
-| group create / member / message | **FAIL** — "Action not yet ported to backup API" |
-| file settings | **FAIL** — action not implemented |
-| logout_all | **FAIL** — action not implemented |
+| DM blocked before accepted follow | PASS |
+| follow request / incoming list / accept | PASS |
+| DM send + recipient history | PASS |
+| group create / add member / group message | PASS |
+| file settings | PASS |
+| logout_all revokes sessions | PASS |
 
-**6/13 live checks passed.** The full platform cannot work until our
-`om-api` function is deployed.
+### Fixes applied while bringing it live
 
-### Why it is blocked
+- Supabase forbids secret names starting with `SUPABASE_`; server env vars are
+  now `SB_URL`, `SB_SECRET_KEY`, `SB_ANON_KEY` with legacy fallbacks.
+- Existing `users.username_lower` is a generated column; registration now
+  retries without that field when Postgres rejects it.
+- The legacy groups schema uses uuid ids / `created_by` / no `name`; migration
+  `0004_legacy_schema_compat.sql` adds the missing columns additively, and
+  writes include both legacy and new column names.
+- Google Sign-In is still **not configured**: no Google client ID exists. It
+  will work after `GOOGLE_WEB_CLIENT_ID` (function secret) and
+  `PUBLIC_GOOGLE_CLIENT_ID` (GitHub Variable) are set with an OAuth Web client
+  ID whose authorized JavaScript origin is the Pages URL.
 
-No Supabase personal access token or CLI login exists in this environment:
-- `supabase` CLI not installed and not authenticated;
-- no `SUPABASE_ACCESS_TOKEN` in the environment or any repository secret;
-- service-role key cannot call the Management API (verified: HTTP 401).
+### Credential handling
 
-The service-role key and JWT secret are also the ones leaked in the original
-archive and should be rotated before production use.
-
-### What unblocks it (one action from the owner)
-
-Add two **repository Secrets** to `omkareshwarsinha/omessenger-v2`:
-
-- `SUPABASE_ACCESS_TOKEN` — personal access token from
-  https://supabase.com/dashboard/account/tokens
-- `SUPABASE_PROJECT_REF` — `sdvhghrcoikbepqwksvl` (or your new project ref)
-
-Then run the `Deploy Supabase backend` workflow. It will:
-`supabase link` → `supabase db push` (all 4 migrations) →
-`supabase functions deploy om-api --no-verify-jwt` → live `health` check.
-
-Function secrets must also be set (Dashboard → Edge Functions → Secrets, or
-Management API): `SB_SECRET_KEY`, `JWT_SECRET`,
-`SB_ANON_KEY`, `SB_URL`, `ALLOWED_ORIGINS` (add the Pages origin
-`https://omkareshwarsinha.github.io`), `ADMIN_USERNAME`, `ADMIN_EMAIL`.
-
-## Live test artifacts
-
-Two throwaway accounts were created during the probe:
-`om_probe_a_nd4hgw` and `om_probe_b_nd4hgw`. They contain no personal data;
-delete them once the full backend is deployed (admin → delete user).
-
-No credentials, tokens or account passwords are stored in this repository.
-This file reports only what was actually observed.
+The deploy token and service-role/JWT secrets are stored ONLY as encrypted
+GitHub repository Secrets and Supabase Edge Function secrets. No credential
+is in the repository, the deployed browser bundle, or this document. The keys
+that appeared in the original archive and in chat should be rotated before
+real user data is stored.

@@ -70,6 +70,24 @@ async function getUser(id: any): Promise<any | null> {
   return okRead && rows.length ? rows[0] : null;
 }
 
+/**
+ * Some existing deployments define users.username_lower as a GENERATED column
+ * (lower(username)); a fresh install created by our migration uses a plain
+ * column. Try with the field, then without it when Postgres rejects it.
+ */
+async function insertUser(row: any): Promise<[boolean, any[]]> {
+  let r = await sb.insert('users', row);
+  if (r.status >= 400 && /generated column|non-DEFAULT value/i.test(String(r.error))) {
+    const copy = Object.assign({}, row);
+    delete copy.username_lower;
+    r = await sb.insert('users', copy);
+  }
+  return [
+    r.status >= 200 && r.status < 300 && Array.isArray(r.data) && r.data.length > 0,
+    Array.isArray(r.data) ? r.data : [],
+  ];
+}
+
 function banned(user: any): string | null {
   if (user.banned_permanent) return user.ban_reason || 'banned by an administrator';
   if (user.banned_until && new Date(user.banned_until) > new Date()) return user.ban_reason || 'temporarily suspended';
@@ -131,7 +149,7 @@ async function canMessage(a: any, b: any): Promise<boolean> {
 
 async function logAudit(actor: any, target: any, action: string, details: any): Promise<void> {
   await sb.insert('audit_logs', {
-    id: newId(), actor_id: actor, target_id: target || null, action,
+    id: newId(), actor_id: actor, admin_id: actor, target_id: target || null, action,
     details: details || null, created_at: nowIso(),
   });
 }
@@ -277,7 +295,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         token_version: 0, file_sharing_allowed: true, auth_provider: 'password',
         crypto_caps: null, public_key: null, last_seen: nowIso(), created_at: nowIso(),
       };
-      const [written, inserted] = await sb.strictInsert('users', row);
+      const [written, inserted] = await insertUser(row);
       if (!written) return fail('Registration failed. Please try again.', null, 200, ctx.rid);
       await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'password' });
       const token = await jwt.sign({ sub: row.id, username, role: row.role }, 0);
@@ -394,7 +412,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         auth_provider: 'google', token_version: 0, file_sharing_allowed: true,
         created_at: nowIso(), last_seen: nowIso(),
       };
-      const [written, inserted] = await sb.strictInsert('users', row);
+      const [written, inserted] = await insertUser(row);
       if (!written) return fail('Could not create the Google-linked account.', null, 200, ctx.rid);
       await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'google' });
       const token = await jwt.sign({ sub: row.id, username, role: 'user' }, 0);
@@ -849,8 +867,10 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
 
     if (A === 'admin_broadcast') {
       const admin = await requireAdmin(ctx);
+      const broadcastText = clean(p('text'));
       const [written] = await sb.strictInsert('broadcasts', {
-        id: newId(), admin_id: admin.id, text: clean(p('text')), created_at: nowIso(),
+        id: newId(), admin_id: admin.id, text: broadcastText,
+        content: broadcastText, created_at: nowIso(),
       });
       return written ? ok(null, 'Broadcast sent.', 200, ctx.rid) : fail('Could not save broadcast.', null, 200, ctx.rid);
     }
@@ -874,7 +894,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!name) return fail('Missing group name.', null, 200, ctx.rid);
       const gid = newId();
       const [written] = await sb.strictInsert('groups', {
-        id: gid, name, creator_id: user.id, status: 'active',
+        id: gid, name, creator_id: user.id, created_by: user.id, status: 'active',
         announce_only: !!ctx.body.announce_only, created_at: nowIso(),
       });
       if (!written) return fail('Could not create group.', null, 200, ctx.rid);

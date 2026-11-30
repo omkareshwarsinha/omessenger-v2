@@ -1,9 +1,9 @@
 name: Deploy Supabase backend
 
-# Applies migrations via the Supabase Management API, sets server-only Edge
-# Function secrets, then deploys om-api. Requires repository SECRETS:
-#   SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_SECRET_KEY, JWT_SECRET,
-#   SUPABASE_ANON_KEY
+# Applies migrations, sets server-only secrets and deploys om-api using the
+# Supabase Management API (no CLI download required). Requires repo SECRETS:
+#   SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_SECRET_KEY,
+#   JWT_SECRET, SUPABASE_ANON_KEY
 # Without them the job reports BLOCKED and succeeds (no false claims).
 
 on:
@@ -22,9 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: supabase/setup-cli@v1
-        with:
-          version: latest
 
       - name: Check credentials
         id: creds
@@ -49,20 +46,18 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, glob, urllib.request, urllib.error
-          ref = os.environ['SUPABASE_PROJECT_REF']; tok = os.environ['SUPABASE_ACCESS_TOKEN']
-          url = f'https://api.supabase.com/v1/projects/{ref}/database/migrations'
-          failed = False
+          ref=os.environ['SUPABASE_PROJECT_REF']; tok=os.environ['SUPABASE_ACCESS_TOKEN']
+          url=f'https://api.supabase.com/v1/projects/{ref}/database/migrations'
+          failed=False
           for path in sorted(glob.glob('supabase/migrations/*.sql')):
-              sql = open(path, encoding='utf-8').read()
-              body = json.dumps({'query': sql, 'name': 'omessenger ' + os.path.basename(path)}).encode()
-              req = urllib.request.Request(url, data=body, method='POST',
-                    headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'})
+              sql=open(path,encoding='utf-8').read()
+              req=urllib.request.Request(url,
+                  data=json.dumps({'query':sql,'name':'omessenger '+os.path.basename(path)}).encode(),
+                  method='POST',headers={'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
               try:
-                  with urllib.request.urlopen(req, timeout=180) as r:
-                      print(os.path.basename(path), 'HTTP', r.status)
+                  with urllib.request.urlopen(req,timeout=180) as r: print(os.path.basename(path),'HTTP',r.status)
               except urllib.error.HTTPError as e:
-                  print(os.path.basename(path), 'HTTP', e.code, e.read(300).decode())
-                  failed = True
+                  print(os.path.basename(path),'HTTP',e.code,e.read(300).decode()); failed=True
           if failed: raise SystemExit(1)
           PY
 
@@ -93,17 +88,29 @@ jobs:
           ]
           body=[{'name':k,'value':v} for k,v in values]
           req=urllib.request.Request(f'https://api.supabase.com/v1/projects/{ref}/secrets',
-              data=json.dumps(body).encode(), method='POST',
+              data=json.dumps(body).encode(),method='POST',
               headers={'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
           with urllib.request.urlopen(req,timeout=60) as r: print('secrets HTTP',r.status)
           PY
 
-      - name: Deploy om-api Edge Function
+      - name: Deploy om-api (Management API)
         if: steps.creds.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-        run: supabase functions deploy om-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+        run: |
+          cd supabase/functions/om-api
+          curl -fsS --max-time 120 -X POST \
+            "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/functions/deploy?slug=om-api" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+            -F "file=@index.ts;filename=index.ts" \
+            -F "file=@api.ts;filename=api.ts" \
+            -F "file=@sb.ts;filename=sb.ts" \
+            -F "file=@jwt.ts;filename=jwt.ts" \
+            -F "file=@bcrypt.ts;filename=bcrypt.ts" \
+            -F "file=@util.ts;filename=util.ts" \
+            -F "file=@deno.json;filename=deno.json" \
+            -F 'metadata={"name":"om-api","verify_jwt":false,"entrypoint_path":"index.ts"}'
 
       - name: Health check
         if: steps.creds.outputs.ready == 'true'

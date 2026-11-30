@@ -3,6 +3,21 @@
 **Legend:** PASS = verified in this environment · FAIL = verified broken ·
 BLOCKED = external access/credentials missing · NOT TESTED = not run here.
 
+## Live verification (2026-11-30) — 16/16 PASS
+
+Once real Supabase access was provided, the real function was deployed and a
+live probe ran against `https://sdvhghrcoikbepqwksvl.supabase.co` with two
+throwaway accounts. **This is a real live test, not a mock.** All 16 checks
+passed: health (with `files.ready=true`), registration, login, session restore,
+user search, follow gating, follow request/list/accept, direct message
+send/history, group create/add-member/message, file settings and
+`logout_all` revocation. CORS was verified to echo the GitHub Pages origin.
+
+Google authentication remains **BLOCKED** (no Google client ID configured);
+the other "BLOCKED/NOT TESTED" rows below describe the build environment
+before live access was granted and are kept for the record. See
+`LIVE_STATUS.md` for the current state.
+
 Build environment: Termux/Android, Node 26, Python 3.14. **No** PHP runtime,
 **no** Deno runtime, **no** Supabase project credentials, **no** hosting/FTP
 access, **no** Android emulator, **no** browser engine session. The Edge
