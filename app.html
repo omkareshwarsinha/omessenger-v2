@@ -501,6 +501,21 @@ body.route-settings .list-pane, body.route-admin .list-pane { display:none; }
   body.route-chats.pane-content .list-pane{display:none}
 }
 
+/* WhatsApp-style conversational density on phones: larger avatars, tighter
+   rows, clearly separated bubbles and compact read ticks. */
+@media (max-width:700px){
+  #convList .row{border-radius:14px;padding:10px;gap:11px}
+  #convList .row .avatar{width:50px;height:50px;font-size:18px}
+  #convList .row-name{font-size:15px}
+  #convList .row-sub{font-size:12.5px}
+  #convList .row-badge{min-width:20px;height:20px;font-size:11px;border-radius:10px}
+  .messages-wrap{padding-left:10px;padding-right:10px}
+  .bubble{padding:10px 13px;border-radius:16px;font-size:15px;max-width:86%}
+  .msg-row.mine .bubble{border-bottom-right-radius:4px}
+  .msg-row.theirs .bubble{border-bottom-left-radius:4px}
+  .msg-meta{font-size:10.5px}
+}
+
 /* Admin: on narrow screens the table becomes stacked cards. A single outer
    scroller now owns vertical scrolling, so every user row and its ban/unban /
    file-permission buttons are reachable without a nested scroll trap. */
@@ -984,6 +999,34 @@ var RealtimeEngine = {
     try { if(this.rt) this.rt.stop(); } catch(e){}
     this.rt = null; this.connected = false; this.started = false;
   }
+};
+
+/* First-party notification relay: the same queue the native APK service
+   reads. On the web it is a lightweight "something happened" nudge that runs
+   the exact same sync functions as the existing pollers. */
+var NotificationEngine = {
+  started: false,
+  start(){
+    if(this.started || !State.token) return;
+    this.started = true;
+    Poller.start('notifications', async function(){
+      try {
+        var res = await api('notification_poll', {});
+        if(!res.ok || !res.data || !res.data.notifications || !res.data.notifications.length) return;
+        var kinds = res.data.notifications.map(function(n){ return n.type; });
+        if(State.activeChatUserId && kinds.indexOf('message') !== -1){
+          var other = State.otherUserCache[State.activeChatUserId];
+          if(other) syncRecentMessages(other);
+        }
+        if(State.activeGroupId && kinds.indexOf('group_message') !== -1 && typeof GroupEngine !== 'undefined'){
+          var g = GroupEngine.groups && GroupEngine.groups[State.activeGroupId];
+          if(g) loadGroupMessages(g);
+        }
+        loadConversations().then(renderConvListRows).catch(function(){});
+      } catch(e){}
+    }, 5000);
+  },
+  stop(){ Poller.stop('notifications'); this.started = false; }
 };
 
 /* Device Trust Bridge (Phase B): an app-generated identifier, created once
@@ -1662,6 +1705,7 @@ var Session = {
     State.user = res.data.user;
     localStorage.setItem('om_token', State.token);
     localStorage.setItem('om_user', JSON.stringify(State.user));
+    if(OmBridge.available()) OmBridge.call('saveSession', { token: State.token, user: JSON.stringify(State.user) });
     DeviceTrust.registerOnce();
     return true;
   },
@@ -4712,8 +4756,21 @@ var ViewportFix = {
 };
 ViewportFix.init();
 
+async function restoreNativeSession(){
+  if(!OmBridge.available()) return;
+  try {
+    var saved = await OmBridge.call('getSession', {}, 3000);
+    if(saved && saved.token && saved.user){
+      localStorage.setItem('om_token', saved.token);
+      localStorage.setItem('om_user', typeof saved.user === 'string' ? saved.user : JSON.stringify(saved.user));
+      State.token = saved.token;
+      State.user = typeof saved.user === 'string' ? JSON.parse(saved.user) : saved.user;
+    }
+  } catch(e){ console.warn('[OM] native session restore skipped', e); }
+}
 async function main(){
   try {
+    await restoreNativeSession();
     var ok = await Session.init();
     if(!ok) return;
     if(typeof OmV2Glue !== 'undefined') OmV2Glue.init(State.user.id); // replay guard + key pins are per signed-in user
@@ -4744,6 +4801,7 @@ async function main(){
     // so they're the ambient background pinging InfinityFree's terms
     // specifically flag for chat apps. FCM push covers the instant case
     // now; these are just the fallback in case a push doesn't arrive.
+    NotificationEngine.start();
     Poller.start('badges', refreshBadges, 60000);
     Poller.start('broadcasts', refreshBroadcasts, 60000);
     if(navigator.onLine) Poller.start('presence', function(){ api('heartbeat', {}); }, 60000);

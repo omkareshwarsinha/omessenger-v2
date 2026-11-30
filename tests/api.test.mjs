@@ -367,6 +367,20 @@ test('health never leaks the service-role key or JWT secret', async () => {
   assert.ok(!text.includes(process.env.JWT_SECRET));
 });
 
+test('notification relay queues a message and delivers it once to the recipient', async () => {
+  const a = await register('notif_a');
+  const b = await register('notif_b');
+  await call('follow_request', { target_id: b.user.id }, a.token);
+  const inc = await call('follow_list', { kind: 'incoming' }, b.token);
+  await call('follow_respond', { follow_id: inc.body.data.items[0].follow_id, decision: 'accept' }, b.token);
+  await call('message_send', { recipient_id: b.user.id, ciphertext: 'QUJD' }, a.token);
+  const poll = await call('notification_poll', {}, b.token);
+  assert.equal(poll.body.ok, true);
+  assert.ok(poll.body.data.notifications.some((n) => n.type === 'message' && n.actor_id === a.user.id));
+  const again = await call('notification_poll', {}, b.token);
+  assert.equal(again.body.data.notifications.length, 0, 'delivered notifications must not repeat');
+});
+
 test('push config is honest when VAPID keys are absent; subscribe stores a device', async () => {
   const cfg = await call('push_config');
   assert.equal(cfg.body.ok, true);

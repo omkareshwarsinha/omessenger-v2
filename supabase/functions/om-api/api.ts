@@ -170,6 +170,30 @@ async function allow(ctx: ApiContext, key: string, limit: number, windowSeconds:
   return rateLimit(key, limit, windowSeconds);
 }
 
+/** Write a first-party notification for the first-party Android/web relay. */
+async function createNotification(
+  recipientId: string,
+  actorId: string,
+  type: string,
+  title: string,
+  body: string,
+  url: string,
+  tag: string,
+): Promise<void> {
+  if (!recipientId || recipientId === actorId) return;
+  await sb.insert('om_notifications', {
+    id: newId(),
+    recipient_id: recipientId,
+    actor_id: actorId,
+    type: String(type).slice(0, 40),
+    title: String(title).slice(0, 160),
+    body: String(body).slice(0, 300),
+    url: String(url).slice(0, 300),
+    tag: String(tag).slice(0, 160),
+    created_at: nowIso(),
+  });
+}
+
 async function logAudit(actor: any, target: any, action: string, details: any): Promise<void> {
   await sb.insert('audit_logs', {
     id: newId(), actor_id: actor, admin_id: actor, target_id: target || null, action,
@@ -312,6 +336,29 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       });
       return ok({ sent, topic: row.data && row.data[0] && row.data[0].push_topic, status: row.status, error: push.lastNtfyError },
         sent ? 'Test notification published.' : 'No notification topic configured.', 200, ctx.rid);
+    }
+
+    // ---- first-party notification relay ----
+    if (A === 'notification_poll') {
+      const user = await requireAuth(ctx);
+      const r = await sb.query('om_notifications',
+        'recipient_id=eq.' + enc(user.id) + '&delivered_at=is.null&select=id,actor_id,type,title,body,url,tag,created_at&order=created_at.asc&limit=30');
+      const rows = Array.isArray(r.data) ? r.data : [];
+      if (rows.length) {
+        await sb.update('om_notifications',
+          'recipient_id=eq.' + enc(user.id) + '&delivered_at=is.null&id=in.(' + rows.map((x: any) => enc(x.id)).join(',') + ')',
+          { delivered_at: nowIso() });
+      }
+      return ok({ notifications: rows }, '', 200, ctx.rid);
+    }
+    if (A === 'notification_ack') {
+      const user = await requireAuth(ctx);
+      const ids = Array.isArray(ctx.body.ids) ? ctx.body.ids.slice(0, 30).map((x: any) => enc(x)) : [];
+      if (ids.length) {
+        await sb.update('om_notifications',
+          'recipient_id=eq.' + enc(user.id) + '&id=in.(' + ids.join(',') + ')', { read_at: nowIso() });
+      }
+      return ok(null, '', 200, ctx.rid);
     }
 
     // ---- auth ----
@@ -644,6 +691,11 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       };
       const [written, inserted] = await sb.strictInsert('messages', row);
       if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
+      try {
+        await createNotification(recipientId, user.id, 'message',
+          user.display_name || user.username || 'New message', 'New encrypted message',
+          'app.html#/chat/' + user.id, 'dm-' + row.id);
+      } catch (e) { console.error('[OM ' + ctx.rid + '] notification write failed — ' + e); }
       try {
         await push.notifyUser(recipientId, {
           type: 'message', from_username: user.username || 'New message',
@@ -1061,6 +1113,9 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
           const title = (Array.isArray(group.data) && group.data[0] && group.data[0].name) || 'Group message';
           for (const m of (Array.isArray(members.data) ? members.data : [])) {
             if (m.user_id === user.id) continue;
+            await createNotification(m.user_id, user.id, 'group_message',
+              (user.display_name || user.username || 'Someone') + ' in ' + title,
+              'New encrypted group message', 'app.html#/group/' + gid, 'group-' + msgId);
             await push.notifyUser(m.user_id, {
               type: 'group_message', from_username: user.username || 'Someone',
               title: (user.display_name || user.username || 'Someone') + ' in ' + title,

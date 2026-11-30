@@ -9,6 +9,7 @@ const TABLES = [
   'users', 'messages', 'group_messages', 'groups', 'group_members', 'follows',
   'device_identity', 'typing_indicators', 'broadcasts', 'audit_logs', 'reports',
   'om_file_settings', 'om_file_attachments', 'om_rate_limits', 'om_push_subscriptions',
+  'om_notifications',
 ];
 
 function splitTop(s, sep = ',') {
