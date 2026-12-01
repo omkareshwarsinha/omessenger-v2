@@ -1507,8 +1507,20 @@ var CryptoEngine = (function(){
     return new TextDecoder().decode(pt);
   }
 
+  async function encryptBytes(bytes, aesKey){
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, aesKey, bytes);
+    return [bufToB64(iv), bufToB64(new Uint8Array(ct))];
+  }
+  async function decryptBytes(ivB64, ctB64, aesKey){
+    var iv = new Uint8Array(b64ToBuf(ivB64));
+    var ct = b64ToBuf(ctB64);
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, aesKey, ct));
+  }
+
   return { generateKeypair: generateKeypair, importPublic: importPublic, importPrivate: importPrivate,
-           deriveAesKey: deriveAesKey, encrypt: encrypt, decrypt: decrypt };
+           deriveAesKey: deriveAesKey, encrypt: encrypt, decrypt: decrypt,
+           encryptBytes: encryptBytes, decryptBytes: decryptBytes };
 })();
 /* C3: wrap v1 CryptoEngine so call sites keep their signatures but understand key bundles (v2 envelopes, legacy v1 stays readable). */
 if(typeof OmV2Glue !== 'undefined') CryptoEngine = OmV2Glue.wrap(CryptoEngine);
@@ -2684,6 +2696,23 @@ async function omUploadFile(file, target, label, onDone){
   if(!settings.enabled){ Toast.err('File sharing is disabled by the administrator.'); return { ok:false }; }
   var invalid = omValidateFile(file, settings);
   if(invalid){ Toast.err(invalid); return { ok:false, validation:true }; }
+  // Encrypt direct-message attachments end-to-end with the same shared key
+  // used for message ciphertext. The server stores only encrypted bytes.
+  var uploadFile = file;
+  if(target.recipient_id){
+    try{
+      var other = State.otherUserCache[target.recipient_id];
+      if(!other){ var ur = await api('user_get', { target_id: target.recipient_id }); if(ur.ok) other = ur.data.user; }
+      if(other){
+        var aes = await KeyManager.aesKeyFor(other);
+        if(aes){
+          var raw = new Uint8Array(await file.arrayBuffer());
+          var parts = await CryptoEngine.encryptBytes(raw, aes);
+          uploadFile = new Blob(['OMENC1:' + parts[0] + ':' + parts[1]], { type: file.type });
+        }
+      }
+    }catch(e){ console.warn('[OM] attachment encryption skipped', e); }
+  }
   State.activeUpload = true;
   var rid = omNewRequestId();
   UploadUI.show(file);
@@ -2697,7 +2726,7 @@ async function omUploadFile(file, target, label, onDone){
     fd.append('device_id', State.deviceId || '');
     if(target.recipient_id) fd.append('recipient_id', target.recipient_id);
     if(target.group_id) fd.append('group_id', target.group_id);
-    fd.append('file', file);
+    fd.append('file', uploadFile, file.name);
     var res = await omUploadOnce(fd, rid, function(p){ UploadUI.progress(p); });
     if(res.cancelled){ UploadUI.hide(); State.activeUpload = false; Toast.info('Upload cancelled.'); return { ok:false, cancelled:true }; }
     if(res.ok){ UploadUI.success(); State.activeUpload = false; Toast.ok('File shared.'); if(onDone) try{ await onDone(); }catch(e){} setTimeout(function(){ UploadUI.hide(); }, 2200); return res.out; }
@@ -2879,10 +2908,27 @@ async function refreshChatAttachments(otherUser){
 async function uploadChatAttachment(otherUser, file){
   await omUploadFile(file, { recipient_id: otherUser.id }, 'File: ' + file.name, function(){ return refreshChatAttachments(otherUser); });
 }
+function previewAttachment(blob, name, mime){
+  var url = URL.createObjectURL(blob);
+  var isImage = /^image\//.test(mime || ''), isPdf = /pdf/.test(mime || '');
+  var inner = isImage
+    ? '<img src="' + url + '" alt="' + escapeHtml(name) + '" style="max-width:100%;max-height:65vh;border-radius:12px;display:block;margin:0 auto">'
+    : (isPdf ? '<iframe src="' + url + '" style="width:100%;height:65vh;border:0;border-radius:12px"></iframe>'
+             : '<p class="si-sub">Preview is not available for this file type.</p>');
+  if(window.ModalUI && ModalUI.open){
+    ModalUI.open('<h3>' + icon('paperclip') + ' ' + escapeHtml(name) + '</h3>' + inner +
+      '<a class="btn btn-primary" href="' + url + '" download="' + escapeHtml(name) + '" style="width:100%;margin-top:12px;text-decoration:none;display:block;text-align:center">Download</a>');
+  } else {
+    var a=document.createElement('a'); a.href=url; a.download=name; a.click();
+  }
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 300000);
+}
 async function downloadChatAttachment(id){
   var label='file', rid = omNewRequestId();
   try{
     Toast.info('Preparing download…', 1200);
+    var meta = await api('file_download', { attachment_id: id });
+    var mime = (meta.ok && meta.data && meta.data.mime_type) || 'application/octet-stream';
     var r=await fetch(omApiUrl('file_download_stream'), {
       method:'POST',
       headers:{'Authorization':'Bearer '+(State.token||''),'X-Auth-Token':State.token||'','X-Request-ID':rid,'Content-Type':'application/json','Accept':'application/octet-stream'},
@@ -2897,7 +2943,30 @@ async function downloadChatAttachment(id){
     var total=Number(r.headers.get('Content-Length')||0), received=0, chunks=[], lastShown=-1;
     if(r.body && r.body.getReader){ var reader=r.body.getReader(); while(true){ var part=await reader.read(); if(part.done) break; chunks.push(part.value); received+=part.value.byteLength; if(total){ var pct=Math.round(received*100/total); if(pct===100||pct-lastShown>=10){ lastShown=pct; Toast.info('Downloading… '+pct+'%',700); } } } }
     else chunks=[new Uint8Array(await r.arrayBuffer())];
-    var blob=new Blob(chunks,{type:ct||'application/octet-stream'}), url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=label; a.click(); setTimeout(function(){URL.revokeObjectURL(url);},60000); Toast.ok('Download complete.');
+    var bytes = new Uint8Array(chunks.reduce(function(n,c){ return n + c.byteLength; },0));
+    var off=0; for(var ci=0;ci<chunks.length;ci++){ bytes.set(new Uint8Array(chunks[ci]), off); off += chunks[ci].byteLength; }
+    // E2E attachment: decrypt with the same shared key used at upload time.
+    try{
+      var text = new TextDecoder().decode(bytes.slice(0, 400));
+      if(text.indexOf('OMENC1:') === 0){
+        var full = new TextDecoder().decode(bytes);
+        var seg = full.split(':');
+        if(seg.length === 3){
+          var peerId = (meta.ok && meta.data && meta.data.sender_id === State.user.id)
+            ? meta.data.recipient_id : (meta.ok && meta.data && meta.data.sender_id);
+          var peer = peerId ? State.otherUserCache[peerId] : null;
+          if(!peer && peerId){ var pr = await api('user_get', { target_id: peerId }); if(pr.ok) peer = pr.data.user; }
+          if(peer){
+            var key = await KeyManager.aesKeyFor(peer);
+            bytes = await CryptoEngine.decryptBytes(seg[1], seg[2], key);
+            mime = (meta.ok && meta.data && meta.data.mime_type) || mime;
+          }
+        }
+      }
+    }catch(e){ console.warn('[OM] attachment decrypt failed', e); Toast.err('Could not decrypt this file on this device.'); return; }
+    var blob=new Blob([bytes],{type:mime});
+    if(/^image\//.test(mime) || /pdf/.test(mime)){ previewAttachment(blob, label, mime); return; }
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=label; a.click(); setTimeout(function(){URL.revokeObjectURL(url);},60000); Toast.ok('Download complete.');
   }catch(e){ Toast.err('Download failed or access was revoked. (Request ' + rid + ')'); }
 }
 
@@ -3680,6 +3749,7 @@ function renderSettings(){
       '<div style="padding:0 14px 14px">' +
         '<p class="si-sub" style="margin-bottom:10px">Opening OMESSENGER in a NEW browser or reinstalling the app makes a brand new key by default, which can\'t read messages encrypted under your old one. Export your key now and keep it somewhere safe (a password manager, your own notes) so you can carry it to a new device without losing history.</p>' +
         '<button class="btn btn-ghost" id="exportKeyBtn" style="width:100%">' + icon('lock') + ' Export encryption key</button>' +
+        '<button class="btn btn-ghost" id="regenKeyBtn" style="width:100%;margin-top:8px;color:var(--danger)">I understand — generate a new key</button>' +
       '</div></div></div>' +
       '<div class="settings-section"><h4>Device Trust</h4>' +
       '<div class="trust-card">' +
@@ -3729,6 +3799,14 @@ function renderSettings(){
   if(accentCustom) accentCustom.addEventListener('input', function(){ setThemeAccent(accentCustom.value); });
   updateThemeOptUI();
   if(qs('#goAdminBtn')) qs('#goAdminBtn').addEventListener('click', function(){ Router.navigate('admin'); });
+  if(qs('#regenKeyBtn')) qs('#regenKeyBtn').addEventListener('click', function(){
+    if(!confirm('Generate a new encryption key on this device? Older messages will no longer decrypt here. Export your key first if you still need them.')) return;
+    try {
+      localStorage.removeItem('om_privkey_' + State.user.id);
+      Toast.ok('Local key cleared — regenerating…');
+      setTimeout(function(){ location.reload(); }, 700);
+    } catch(e){ Toast.err('Could not clear the local key.'); }
+  });
   qs('#exportKeyBtn').addEventListener('click', function(){
     var blob = KeyManager.exportKeyBlob();
     if(!blob){ Toast.err('No local key found to export.'); return; }

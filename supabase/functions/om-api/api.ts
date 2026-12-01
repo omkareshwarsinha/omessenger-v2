@@ -226,7 +226,11 @@ async function fileSettings(): Promise<any> {
 
 async function fileUserAllowed(userId: string): Promise<boolean> {
   const u = await getUser(userId);
-  return !!(u && u.file_sharing_allowed === true);
+  // Admins are never blocked by a stale per-user flag; enabling file sharing
+  // globally must work immediately for the administrator who enabled it.
+  if (!u) return false;
+  if (u.role === 'admin') return true;
+  return u.file_sharing_allowed === true;
 }
 
 async function fileMemberAllowed(user: any, recipientId: string, groupId: string): Promise<boolean> {
@@ -871,6 +875,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (A === 'file_download') {
         return ok({
           name: a.original_name, mime_type: a.mime_type, byte_size: a.byte_size,
+          sender_id: a.sender_id, recipient_id: a.recipient_id, group_id: a.group_id,
           stream_action: 'file_download_stream',
         }, '', 200, ctx.rid);
       }
@@ -907,6 +912,11 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
           id: 1, enabled: false, max_bytes: DEFAULT_MAX, allowed_mime_types: DEFAULT_MIMES,
         }, patch)))[0];
       if (!written) return fail('File settings were not persisted.', null, 200, ctx.rid);
+      // A globally enabled feature must be usable by the accounts that were
+      // created before the per-user flag existed (legacy rows defaulted false).
+      if (ctx.body.enabled === true) {
+        await sb.update('users', 'file_sharing_allowed=is.false', { file_sharing_allowed: true });
+      }
       await logAudit(admin.id, null, 'file_settings_changed', patch);
       return ok({ settings: await fileSettings() }, 'File-sharing settings updated.', 200, ctx.rid);
     }
