@@ -1,6 +1,6 @@
 # OmessengeR 2.0 — GitHub Pages + Supabase
 
-**Your conversations. Your control.** — OmniIntell Labs
+**Your conversations. Your control.** — OmniIntell Technologies
 
 A working migration of the supplied OmessengeR 2.0 release from PHP hosting to
 a static frontend on GitHub Pages with a Supabase Edge Function backend. The

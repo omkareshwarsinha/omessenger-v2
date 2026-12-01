@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>OMESSENGER — Om Labs</title>
+<title>OmessengeR 2.0 — Secure Messages | OmniIntell Technologies</title>
+<meta name="description" content="OmessengeR 2.0 — private, end-to-end encrypted messaging, groups and secure file sharing by OmniIntell Technologies.">
+<meta name="keywords" content="OmessengeR, encrypted messaging, private messenger, OmniIntell Technologies, secure chat, E2E messenger">
 <meta name="theme-color" content="#0B0E1A">
 <!-- Real defense against token theft: this app's session lives in
      localStorage (not cookies), so the actual attack surface is XSS, not
@@ -47,7 +49,7 @@
 <script src="assets/supabase.js?v=2.117.2" defer></script>
 <style>
 /* ============================================================================
-   OMESSENGER — app.html design system (Om Labs) — shared tokens with index.html
+   OMESSENGER — app.html design system (OmniIntell Technologies) — shared tokens with index.html
    ============================================================================ */
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 svg{width:18px;height:18px;flex-shrink:0;pointer-events:none}
@@ -637,6 +639,8 @@ button.theme-opt{cursor:pointer;min-height:44px}
 .group-attachments{display:flex;flex-direction:column;gap:6px;margin:8px auto;max-width:720px;width:100%}
 .attachment-card{display:flex;align-items:center;gap:10px;max-width:100%;min-width:0;padding:10px 12px;margin:6px 10px;border-radius:14px;background:var(--glass);border:1px solid var(--glass-border);cursor:pointer;transition:background .15s ease}
 .attachment-card:hover,.attachment-card:focus-visible{background:var(--glass-strong)}
+.attachment-card.mine{border-color:rgba(124,111,240,.35)}
+.attachment-card.mine .attachment-icon{color:var(--accent-1)}
 .attachment-icon{width:40px;height:40px;flex:0 0 40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:var(--glass-soft);color:var(--accent-2)}
 .attachment-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .attachment-name{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -689,7 +693,7 @@ button.theme-opt{cursor:pointer;min-height:44px}
 <script>
 "use strict";
 /* ============================================================================
-   OMESSENGER — app.html logic (Om Labs)
+   OMESSENGER — app.html logic (OmniIntell Technologies)
    ============================================================================ */
 
 /* ---------------------------------------------------------------------------
@@ -1806,14 +1810,16 @@ function renderKeyRecoveryScreen(){
   if(!app) return;
   var hasStale = !!KeyManager.staleLocalKey;
   app.innerHTML =
-    '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px">' +
-    '<div class="glass-strong" style="max-width:420px;width:100%;padding:28px;border-radius:22px">' +
+    '<div style="position:fixed;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px calc(40px + env(safe-area-inset-bottom))">' +
+    '<div class="glass-strong" style="max-width:420px;width:100%;padding:28px;border-radius:22px;margin:auto 0">' +
       '<div style="text-align:center;margin-bottom:18px">' + icon('lock', '') + '<h2 style="margin:10px 0 4px">' + (hasStale ? 'This device\'s key is out of date' : 'This device needs its encryption key') + '</h2>' +
       '<p style="color:var(--text-mute);font-size:13.5px">' +
         (hasStale
           ? 'This browser/app already has an encryption key saved, but it\'s not the one currently active for ' + escapeHtml(State.user.username) + ' — probably because a different device/browser generated a newer one more recently. Pick which key should be the real one.'
           : 'Your account (' + escapeHtml(State.user.username) + ') already has an encryption key on file, but this browser/app doesn\'t have the matching private half — probably because it\'s the first time you\'ve opened OMESSENGER here. Import the key from wherever you\'ve used this account before to keep reading old messages, or start fresh on this device only.') +
-      '</p></div>' +
+      '</p>' +
+      '<button class="btn btn-primary" id="krFreshTopBtn" style="width:100%;margin-top:14px">I understand — generate a new key</button>' +
+      '</div>' +
 
       (hasStale ?
       '<div class="settings-card" style="padding:14px;margin-bottom:14px">' +
@@ -1860,7 +1866,7 @@ function renderKeyRecoveryScreen(){
     location.reload();
   });
 
-  qs('#krFreshBtn').addEventListener('click', function(){
+  function askFreshKey(){
     ModalUI.open(
       '<h3>' + icon('alert') + ' Generate a new key?</h3>' +
       '<p style="color:var(--text-mute);font-size:13.5px;margin:10px 0">This can\'t be undone from this device. Messages from before today will permanently show as "Unable to decrypt" here, even if you import the old key later.</p>' +
@@ -1873,7 +1879,9 @@ function renderKeyRecoveryScreen(){
       Toast.ok('New key generated — reloading…');
       location.reload();
     });
-  });
+  }
+  if(qs('#krFreshBtn')) qs('#krFreshBtn').addEventListener('click', askFreshKey);
+  if(qs('#krFreshTopBtn')) qs('#krFreshTopBtn').addEventListener('click', askFreshKey);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2749,11 +2757,13 @@ async function uploadGroupAttachment(group,file){
 function omAttachmentCardHtml(a){
   var when = a.created_at ? new Date(a.created_at).toLocaleString() : '';
   var kind = (a.mime_type || 'file').split('/')[1] || (a.mime_type || 'file');
-  return '<div class="attachment-card" role="button" tabindex="0" data-attachment-id="'+escapeHtml(a.id)+'">' +
-    '<div class="attachment-icon">' + icon('paperclip') + '</div>' +
+  var mine = a.sender_id === State.user.id;
+  var who = mine ? 'Sent by you' : (State.otherUserCache[a.sender_id] ? 'From ' + (NicknameStore.nameFor(State.otherUserCache[a.sender_id]) || State.otherUserCache[a.sender_id].username) : 'Received');
+  return '<div class="attachment-card' + (mine ? ' mine' : '') + '" role="button" tabindex="0" data-attachment-id="'+escapeHtml(a.id)+'" title="Open preview">' +
+    '<div class="attachment-icon">' + (a.mime_type && a.mime_type.indexOf('image/') === 0 ? icon('sparkle') : icon('paperclip')) + '</div>' +
     '<div class="attachment-body">' +
       '<span class="attachment-name" title="'+escapeHtml(a.original_name)+'">' + escapeHtml(a.original_name) + '</span>' +
-      '<span class="attachment-meta">' + escapeHtml(kind.toUpperCase()) + ' · ' + omFmtBytes(a.byte_size) + (when ? ' · ' + escapeHtml(when) : '') + '</span>' +
+      '<span class="attachment-meta">' + escapeHtml(who) + ' · ' + escapeHtml(kind.toUpperCase()) + ' · ' + omFmtBytes(a.byte_size) + (when ? ' · ' + escapeHtml(when) : '') + '</span>' +
     '</div>' +
     '<span class="attachment-download">' + icon('download') + '</span>' +
   '</div>';
@@ -3768,7 +3778,7 @@ function renderSettings(){
       renderJarvisAiSection() +
       (u.role === 'admin' ? '<div class="settings-section"><button class="btn btn-ghost" style="width:100%" id="goAdminBtn">' + icon('shield') + ' Open admin panel</button></div>' : '') +
       '<div class="settings-section"><button class="btn btn-danger" style="width:100%" id="logoutBtn">' + icon('logout') + ' Log out</button></div>' +
-      '<p style="text-align:center;font-size:11px;color:var(--text-mute);margin-top:8px">Om Labs © ' + new Date().getFullYear() + '</p>' +
+      '<p style="text-align:center;font-size:11px;color:var(--text-mute);margin-top:8px">OmniIntell Technologies © ' + new Date().getFullYear() + '</p>' +
       '<p style="text-align:center;font-size:11px;margin:4px 0 16px"><a href="terms.html" target="_blank" rel="noopener" style="color:var(--text-mute)">Terms</a> · <a href="privacy.html" target="_blank" rel="noopener" style="color:var(--text-mute)">Privacy</a> · <a href="acceptable-use.html" target="_blank" rel="noopener" style="color:var(--text-mute)">Acceptable use</a> · <a href="security.html" target="_blank" rel="noopener" style="color:var(--text-mute)">Security</a></p>' +
     '</div></div>';
   updateThemeOptUI();
@@ -3959,7 +3969,7 @@ var JarvisAI = {
       return { role: h.role === 'user' ? 'user' : 'assistant', content: h.text };
     });
     history.push({ role: 'user', content: userText });
-    var systemPrompt = 'You are JARVIS, a concise voice/text assistant inside the OMESSENGER app built by Om Labs. Keep answers short and conversational unless asked for detail.';
+    var systemPrompt = 'You are JARVIS, a concise voice/text assistant inside the OMESSENGER app built by OmniIntell Technologies. Keep answers short and conversational unless asked for detail.';
     try {
       var res = await api('ai_chat', { provider: cfg.provider, api_key: cfg.apiKey, model: cfg.model, system: systemPrompt, messages: history });
       if(res.ok && res.data && res.data.text) return res.data.text;
@@ -4041,7 +4051,7 @@ async function handleJarvisCommand(text){
   if(reply.navigate) Router.navigate(reply.navigate);
 }
 /* ---------------------------------------------------------------------------
-   INTENT TRIGGERS — lets JARVIS fire a deep link into any Om Labs ecosystem
+   INTENT TRIGGERS — lets JARVIS fire a deep link into any OmniIntell Technologies ecosystem
    app (OmniMusic, or anything else that registers its own URL scheme) by
    matching a trigger phrase and substituting {query} into a URL template.
    Ships with OmniMusic's controls as editable defaults, not hardcoded
@@ -4154,7 +4164,7 @@ async function computeJarvisReply(raw){
     return { text: "Opening other apps by name only works from the OmessengeR app itself, not a browser tab." };
   }
 
-  // Custom + built-in intent triggers (Om Labs ecosystem deep links, e.g.
+  // Custom + built-in intent triggers (OmniIntell Technologies ecosystem deep links, e.g.
   // OmniMusic) — checked after the core commands above so "help"/"send X to
   // Y"/etc always win, but before the AI fallback so a trigger match never
   // gets misread as an open-ended question.
@@ -4228,7 +4238,7 @@ function wireJarvisMic(){
 function renderAdmin(){
   State.adminTab = State.adminTab || 'users';
   qs('#contentPane').innerHTML =
-    '<div class="scroll-y"><div class="pane-header"><h2>Admin</h2><p>Om Labs control panel</p></div>' +
+    '<div class="scroll-y"><div class="pane-header"><h2>Admin</h2><p>OmniIntell Technologies control panel</p></div>' +
     '<div class="admin-stats" id="adminStats">' + [1,2,3,4].map(function(){
       return '<div class="stat-card"><div class="skeleton" style="height:22px;width:50%;margin-bottom:8px"></div><div class="skeleton" style="height:12px;width:70%"></div></div>';
     }).join('') + '</div>' +
@@ -4665,7 +4675,7 @@ var GroupEngine = {
 };
 
 /* ---------------------------------------------------------------------------
-   24b. INTENT ROUTER — deep links from the JARVIS/Om Labs ecosystem (or the
+   24b. INTENT ROUTER — deep links from the JARVIS/OmniIntell Technologies ecosystem (or the
    Android share sheet via manifest.json's share_target) straight into a
    chat or a prefilled message.
    Supported query params (captured on load, applied after login):

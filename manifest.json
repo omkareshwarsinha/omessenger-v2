@@ -1,7 +1,7 @@
 {
   "name": "OmessengeR 2.0",
   "short_name": "OmessengeR",
-  "description": "Your conversations. Your control. — OmniIntell Labs",
+  "description": "Your conversations. Your control. — OmniIntell Technologies",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
