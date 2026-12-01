@@ -264,14 +264,17 @@ async function attachmentAccess(user: any, row: any): Promise<boolean> {
 
 // ---------------- Google ----------------
 async function verifyGoogleToken(idToken: string): Promise<any | null> {
-  const clientId = env('GOOGLE_WEB_CLIENT_ID', '');
-  if (!clientId || !idToken) return null;
+  // Comma-separated: web GIS client ID + Android client ID, both from the
+  // same Google Cloud project. ID tokens carry `aud` equal to the client ID
+  // that requested them, so any configured audience is accepted.
+  const clientIds = env('GOOGLE_WEB_CLIENT_ID', '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!clientIds.length || !idToken) return null;
   try {
     const res = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken), {
       signal: AbortSignal.timeout(10000),
     });
     const info = await res.json();
-    if (!res.ok || info.aud !== clientId) return null;
+    if (!res.ok || !clientIds.includes(String(info.aud || ''))) return null;
     if (!/^https:\/\/accounts\.google\.com$/.test(info.iss || '')) return null;
     if (info.email_verified !== true && info.email_verified !== 'true') return null;
     return info;
