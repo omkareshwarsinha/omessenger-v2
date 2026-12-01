@@ -2541,7 +2541,7 @@ function renderGroupComposerBar(group){
     '<button class="round-btn send" id="groupSendBtn" disabled aria-label="Send message">' + icon('send') + '</button>';
   var attach=qs('#attachGroupBtn'), picker=qs('#groupFilePicker');
   if(attach&&picker){
-    omGetFileSettings().then(function(s){ if(!s.enabled) attach.style.display='none'; else attach.disabled = false; });
+    omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attach.style.display='none'; else attach.disabled = false; });
     attach.disabled = true;
     attach.addEventListener('click',function(){ if(!State.activeUpload) picker.click(); else Toast.info('Wait for the current upload to finish.'); });
     picker.addEventListener('change',async function(){
@@ -2993,7 +2993,7 @@ function wireChatWindowEvents(otherUser){
   var sendBtn = qs('#chatSendBtn');
   var attachBtn = qs('#attachChatBtn'), picker = qs('#chatFilePicker');
   if(attachBtn && picker){
-    omGetFileSettings().then(function(s){ if(!s.enabled) attachBtn.style.display='none'; else attachBtn.disabled = false; });
+    omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attachBtn.style.display='none'; else attachBtn.disabled = false; });
     attachBtn.disabled = true;
     attachBtn.addEventListener('click',function(){ if(!State.activeUpload) picker.click(); else Toast.info('Wait for the current upload to finish.'); });
     picker.addEventListener('change',async function(){
@@ -3033,7 +3033,17 @@ function wireChatWindowEvents(otherUser){
   // Voice-to-text for the chat composer
   var micBtn = qs('#micChatBtn');
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR){
+  if(!SR && OmBridge.available()){
+    micBtn.addEventListener('click', async function(){
+      micBtn.classList.add('listening');
+      var text = await OmBridge.call('speechToText', {}, 15000);
+      micBtn.classList.remove('listening');
+      if(text && String(text).trim()){
+        input.value = (input.value ? input.value + ' ' : '') + String(text).trim();
+        autoGrow(input); toggleComposerMicSend(input.value, sendBtn);
+      } else Toast.err('Could not hear you — check microphone permission and try again.');
+    });
+  } else if(!SR){
     micBtn.disabled = true; micBtn.title = 'Voice input not supported in this browser';
     micBtn.style.opacity = '.4';
   } else {
@@ -4170,8 +4180,12 @@ async function computeJarvisReply(raw){
   // gets misread as an open-ended question.
   var triggerMatch = IntentTriggers.match(text);
   if(triggerMatch){
-    window.location.href = triggerMatch.url;
-    return { text: triggerMatch.label + '…', speak: true };
+    if(OmBridge.available()){
+      var launched = await OmBridge.call('openUrl', { url: triggerMatch.url });
+      if(launched) return { text: triggerMatch.label + '…', speak: true };
+    }
+    try { window.location.href = triggerMatch.url; return { text: triggerMatch.label + '…', speak: true }; }
+    catch(e){ return { text: 'Could not open that app from here. Add it as a custom intent trigger in JARVIS settings.' }; }
   }
 
   // No fixed command matched. If the user has configured a JARVIS AI
@@ -4220,6 +4234,17 @@ async function jarvisSendMessage(msgText, usernameRaw){
 function wireJarvisMic(){
   var micBtn = qs('#jarvisMicBtn');
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR && OmBridge.available()){
+    micBtn.addEventListener('click', async function(){
+      micBtn.classList.add('listening');
+      var orb = qs('#jarvisOrb'); if(orb) orb.classList.add('listening');
+      var text = await OmBridge.call('speechToText', {}, 15000);
+      micBtn.classList.remove('listening'); if(orb) orb.classList.remove('listening');
+      if(text && String(text).trim()) handleJarvisCommand(String(text).trim());
+      else Toast.err('Could not hear you — check microphone permission and try again.');
+    });
+    return;
+  }
   if(!SR){ micBtn.disabled = true; micBtn.style.opacity = '.4'; micBtn.title = 'Voice input not supported here'; return; }
   micBtn.addEventListener('click', function(){
     var rec = new SR(); rec.lang = 'en-IN'; rec.interimResults = false;
