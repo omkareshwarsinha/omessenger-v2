@@ -641,6 +641,9 @@ button.theme-opt{cursor:pointer;min-height:44px}
 .attachment-card:hover,.attachment-card:focus-visible{background:var(--glass-strong)}
 .attachment-card.mine{border-color:rgba(124,111,240,.35)}
 .attachment-card.mine .attachment-icon{color:var(--accent-1)}
+.media-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.media-tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 6px;border:1px solid var(--glass-border);border-radius:12px;background:var(--glass);color:var(--text);cursor:pointer;min-height:82px}
+.media-tile span{font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-mute)}
 .attachment-icon{width:40px;height:40px;flex:0 0 40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:var(--glass-soft);color:var(--accent-2)}
 .attachment-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .attachment-name{font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1637,6 +1640,41 @@ var KeyManager = {
     return saved || null;
   },
 
+  /** Passphrase-protected portable key backup. Unlike the raw export this is
+      safe to store in a password manager or send to yourself on another
+      device. Uses PBKDF2-SHA256 + AES-GCM; the passphrase is never stored. */
+  async backupKeyBlob(passphrase){
+    var raw = this.exportKeyBlob();
+    if(!raw) return { ok:false, message:'No local key to back up.' };
+    passphrase = String(passphrase || '');
+    if(passphrase.length < 8) return { ok:false, message:'Use a passphrase of at least 8 characters.' };
+    try{
+      var enc = new TextEncoder();
+      var salt = crypto.getRandomValues(new Uint8Array(16));
+      var key = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+      var aes = await crypto.subtle.deriveKey(
+        { name:'PBKDF2', salt: salt, iterations: 250000, hash:'SHA-256' },
+        key, { name:'AES-GCM', length:256 }, false, ['encrypt']);
+      var iv = crypto.getRandomValues(new Uint8Array(12));
+      var ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv: iv }, aes, enc.encode(raw));
+      return { ok:true, text:'OMKEY1:' + bufToB64(salt) + ':' + bufToB64(iv) + ':' + bufToB64(new Uint8Array(ct)) };
+    }catch(e){ return { ok:false, message:'Could not create the backup: ' + e.message }; }
+  },
+
+  async restoreKeyBlob(text, passphrase){
+    var parts = String(text || '').trim().split(':');
+    if(parts.length !== 4 || parts[0] !== 'OMKEY1') return { ok:false, message:'That is not an OmessengeR key backup.' };
+    try{
+      var key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(passphrase || '')), 'PBKDF2', false, ['deriveKey']);
+      var aes = await crypto.subtle.deriveKey(
+        { name:'PBKDF2', salt: new Uint8Array(b64ToBuf(parts[1])), iterations:250000, hash:'SHA-256' },
+        key, { name:'AES-GCM', length:256 }, false, ['decrypt']);
+      var plain = await crypto.subtle.decrypt(
+        { name:'AES-GCM', iv:new Uint8Array(b64ToBuf(parts[2])) }, aes, b64ToBuf(parts[3]));
+      return await this.importKeyBlob(new TextDecoder().decode(plain));
+    }catch(e){ return { ok:false, message:'Wrong passphrase or damaged backup.' }; }
+  },
+
   /** Returns {ok, message, republished}. Deliberately does NOT reject a
       pasted key just because it differs from what's currently on file —
       that mismatch is exactly the scenario this whole recovery flow
@@ -2089,11 +2127,45 @@ async function renderChatsListShell(){
     '</div>' +
     trustStripHtml() +
     '<div class="pane-subhead">Recent conversations</div>' +
+    '<div style="padding:0 14px 10px"><input id="globalMsgSearch" class="input-glass" style="width:100%;padding:9px 12px" placeholder="Search all messages…"></div>' +
     '<div class="scroll-y" id="convList">' +
       '<div class="skeleton" style="height:60px;margin:8px 16px;border-radius:14px"></div>' +
       '<div class="skeleton" style="height:60px;margin:8px 16px;border-radius:14px"></div>' +
     '</div>';
   qs('#newGroupBtn').addEventListener('click', openCreateGroupModal);
+  var globalSearch = qs('#globalMsgSearch');
+  if(globalSearch) globalSearch.addEventListener('input', debounce(async function(){
+    var q = globalSearch.value.trim().toLowerCase();
+    if(q.length < 2){ renderConvListRows(); return; }
+    var wrap = qs('#convList');
+    wrap.innerHTML = '<div class="skeleton" style="height:50px;margin:8px 16px;border-radius:14px"></div>';
+    var hits = [];
+    for(var i=0;i<State.conversations.length && hits.length<40;i++){
+      var c = State.conversations[i];
+      try{
+        var res = await api('message_list', { with_id: c.user.id, limit: 100 });
+        if(!res.ok) continue;
+        var key = await KeyManager.aesKeyFor(c.user);
+        for(var j=0;j<res.data.messages.length;j++){
+          var m = res.data.messages[j];
+          if(m.deleted_for_everyone || m.deleted_for_sender) continue;
+          var plain = '';
+          try{ plain = key ? await CryptoEngine.decrypt(m.ciphertext, key, m) : ''; }catch(e){}
+          if(plain && plain.toLowerCase().indexOf(q) !== -1) hits.push({ m:m, u:c.user, text:plain });
+        }
+      }catch(e){}
+    }
+    wrap.innerHTML = hits.length
+      ? hits.map(function(h){
+          return '<div class="row" data-search-user="' + escapeHtml(h.u.id) + '" role="button" tabindex="0">' +
+            '<div class="avatar">' + initials(NicknameStore.nameFor(h.u)) + '</div>' +
+            '<div class="row-body"><div class="row-top"><span class="row-name">' + escapeHtml(NicknameStore.nameFor(h.u)) + '</span>' +
+            '<span class="row-time">' + fmtListTime(h.m.created_at) + '</span></div>' +
+            '<div class="row-top"><span class="row-sub">' + escapeHtml(h.text.slice(0,90)) + '</span></div></div></div>';
+        }).join('')
+      : '<div class="empty-state">' + icon('discover') + '<h3>No matches</h3><p>No messages contain that text.</p></div>';
+    qsa('[data-search-user]', wrap).forEach(function(r){ r.addEventListener('click', function(){ Router.navigate('chat/' + r.dataset.searchUser); }); });
+  }, 400));
   var strip = qs('.trust-strip');
   if(strip) strip.addEventListener('click', function(){ location.hash = '#/settings'; });
   await loadConversations();
@@ -2356,6 +2428,7 @@ function chatWindowSkeleton(otherUser){
         (otherUser.role === 'admin' ? '<span class="role-pill">Admin</span>' : '') + icon('edit', 'nickname-pencil') + '</div>' +
         '<div class="status" id="chatStatus">' + (online ? 'online' : 'offline') + '</div></div>' +
       '<div class="chat-actions">' +
+        '<button class="icon-btn" id="chatMediaBtn" title="Shared media" aria-label="Shared media">' + icon('sparkle') + '</button>' +
         '<button class="icon-btn" id="chatUnfollowBtn" title="Unfollow" aria-label="Unfollow">' + icon('x') + '</button>' +
       '</div>' +
     '</div>' +
@@ -2988,6 +3061,22 @@ function renderAttachmentCards(otherUser){
 function wireChatWindowEvents(otherUser){
   var backBtn = qs('#chatBackBtn');
   if(backBtn) backBtn.addEventListener('click', function(){ Router.navigate('chats'); });
+  var mediaBtn = qs('#chatMediaBtn');
+  if(mediaBtn) mediaBtn.addEventListener('click', function(){
+    var cid = conversationId(State.user.id, otherUser.id);
+    var rows = (State.attachmentsByConv && State.attachmentsByConv[cid]) || [];
+    var images = rows.filter(function(a){ return (a.mime_type || '').indexOf('image/') === 0; });
+    var body = images.length
+      ? '<div class="media-grid">' + images.map(function(a){
+          return '<button class="media-tile" data-media-id="' + escapeHtml(a.id) + '" title="' + escapeHtml(a.original_name) + '">' +
+            icon('sparkle') + '<span>' + escapeHtml(a.original_name.slice(0,18)) + '</span></button>';
+        }).join('') + '</div>'
+      : '<p class="si-sub">No images shared in this chat yet.</p>';
+    ModalUI.open('<h3>' + icon('sparkle') + ' Shared media</h3>' + body +
+      '<button class="btn btn-ghost" id="mediaClose" style="width:100%;margin-top:12px">Close</button>');
+    qs('#mediaClose').addEventListener('click', ModalUI.close);
+    qsa('.media-tile').forEach(function(t){ t.addEventListener('click', function(){ ModalUI.close(); downloadChatAttachment(t.dataset.mediaId); }); });
+  });
 
   var input = qs('#chatInput');
   var sendBtn = qs('#chatSendBtn');
@@ -3769,7 +3858,10 @@ function renderSettings(){
       '<div style="padding:0 14px 14px">' +
         '<p class="si-sub" style="margin-bottom:10px">Opening OMESSENGER in a NEW browser or reinstalling the app makes a brand new key by default, which can\'t read messages encrypted under your old one. Export your key now and keep it somewhere safe (a password manager, your own notes) so you can carry it to a new device without losing history.</p>' +
         '<button class="btn btn-ghost" id="exportKeyBtn" style="width:100%">' + icon('lock') + ' Export encryption key</button>' +
+        '<button class="btn btn-ghost" id="backupKeyBtn" style="width:100%;margin-top:8px">' + icon('shield') + ' Back up key with passphrase</button>' +
+        '<button class="btn btn-ghost" id="restoreKeyBtn" style="width:100%;margin-top:8px">' + icon('download') + ' Restore key backup</button>' +
         '<button class="btn btn-ghost" id="regenKeyBtn" style="width:100%;margin-top:8px;color:var(--danger)">I understand — generate a new key</button>' +
+        '<button class="btn btn-ghost" id="appLockBtn" style="width:100%;margin-top:8px">' + (AppLock.enabled() ? 'Disable app lock' : 'Set app lock PIN') + '</button>' +
       '</div></div></div>' +
       '<div class="settings-section"><h4>Device Trust</h4>' +
       '<div class="trust-card">' +
@@ -3826,6 +3918,56 @@ function renderSettings(){
       Toast.ok('Local key cleared — regenerating…');
       setTimeout(function(){ location.reload(); }, 700);
     } catch(e){ Toast.err('Could not clear the local key.'); }
+  });
+  if(qs('#appLockBtn')) qs('#appLockBtn').addEventListener('click', function(){
+    if(AppLock.enabled()){
+      AppLock.clear(); Toast.ok('App lock disabled.'); renderSettings(); return;
+    }
+    ModalUI.open(
+      '<h3>' + icon('lock') + ' Set app lock PIN</h3>' +
+      '<p class="si-sub" style="margin:8px 0">4–8 digits. Stored only as a hash on this device.</p>' +
+      '<input id="newAppPin" class="input-glass" type="password" inputmode="numeric" placeholder="PIN" style="width:100%;text-align:center">' +
+      '<div class="modal-actions"><button class="btn btn-ghost" id="pinCancel">Cancel</button><button class="btn btn-primary" id="pinSave">Save</button></div>'
+    );
+    qs('#pinCancel').addEventListener('click', ModalUI.close);
+    qs('#pinSave').addEventListener('click', async function(){
+      var ok = await AppLock.set(qs('#newAppPin').value);
+      if(!ok){ Toast.err('Use 4–8 digits.'); return; }
+      ModalUI.close(); Toast.ok('App lock enabled.'); renderSettings();
+    });
+  });
+  if(qs('#backupKeyBtn')) qs('#backupKeyBtn').addEventListener('click', function(){
+    ModalUI.open(
+      '<h3>' + icon('shield') + ' Back up your key</h3>' +
+      '<p class="si-sub" style="margin:8px 0">Creates an encrypted copy you can save in a password manager or send to your other device. You will need this passphrase to restore it.</p>' +
+      '<input id="backupPass" class="input-glass" type="password" placeholder="Passphrase (8+ characters)" style="width:100%;margin:8px 0">' +
+      '<div class="modal-actions"><button class="btn btn-ghost" id="backupCancel">Cancel</button><button class="btn btn-primary" id="backupGo">Create backup</button></div>' +
+      '<textarea id="backupOut" class="input-glass" style="width:100%;min-height:90px;margin-top:10px;display:none;font-family:monospace;font-size:11px" readonly></textarea>' +
+      '<button class="btn btn-primary" id="backupCopy" style="width:100%;margin-top:8px;display:none">Copy backup text</button>'
+    );
+    qs('#backupCancel').addEventListener('click', ModalUI.close);
+    qs('#backupGo').addEventListener('click', async function(){
+      var res = await KeyManager.backupKeyBlob(qs('#backupPass').value);
+      if(!res.ok){ Toast.err(res.message); return; }
+      var out = qs('#backupOut'); out.value = res.text; out.style.display = 'block';
+      var copy = qs('#backupCopy'); copy.style.display = 'block';
+      copy.addEventListener('click', function(){ try{ navigator.clipboard.writeText(res.text); Toast.ok('Backup copied.'); }catch(e){ out.select(); } });
+    });
+  });
+  if(qs('#restoreKeyBtn')) qs('#restoreKeyBtn').addEventListener('click', function(){
+    ModalUI.open(
+      '<h3>' + icon('download') + ' Restore key backup</h3>' +
+      '<p class="si-sub" style="margin:8px 0">Paste the OMKEY1 backup text and its passphrase. This replaces this device\'s key and reloads.</p>' +
+      '<textarea id="restoreText" class="input-glass" style="width:100%;min-height:80px;font-family:monospace;font-size:11px" placeholder="OMKEY1:..."></textarea>' +
+      '<input id="restorePass" class="input-glass" type="password" placeholder="Passphrase" style="width:100%;margin:8px 0">' +
+      '<div class="modal-actions"><button class="btn btn-ghost" id="restoreCancel">Cancel</button><button class="btn btn-primary" id="restoreGo">Restore</button></div>'
+    );
+    qs('#restoreCancel').addEventListener('click', ModalUI.close);
+    qs('#restoreGo').addEventListener('click', async function(){
+      var res = await KeyManager.restoreKeyBlob(qs('#restoreText').value, qs('#restorePass').value);
+      if(!res.ok){ Toast.err(res.message); return; }
+      Toast.ok('Key restored — reloading…'); setTimeout(function(){ location.reload(); }, 700);
+    });
   });
   qs('#exportKeyBtn').addEventListener('click', function(){
     var blob = KeyManager.exportKeyBlob();
@@ -4869,6 +5011,42 @@ var ViewportFix = {
 };
 ViewportFix.init();
 
+/* Optional local app lock. PIN is stored only as a SHA-256 digest in
+   localStorage — this deters casual access, it is not server-side security. */
+var AppLock = {
+  KEY: 'om_app_pin',
+  enabled(){ return !!localStorage.getItem(this.KEY); },
+  async set(pin){
+    if(!/^\d{4,8}$/.test(String(pin||''))) return false;
+    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(pin)));
+    localStorage.setItem(this.KEY, bufToB64(new Uint8Array(digest)));
+    return true;
+  },
+  clear(){ localStorage.removeItem(this.KEY); },
+  async check(pin){
+    var stored = localStorage.getItem(this.KEY); if(!stored) return true;
+    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(pin||'')));
+    return bufToB64(new Uint8Array(digest)) === stored;
+  },
+  screen(after){
+    var app = qs('#app'); if(!app) return;
+    app.innerHTML = '<div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg)">' +
+      '<div class="glass-strong" style="max-width:340px;width:100%;padding:28px;border-radius:22px;text-align:center">' +
+        icon('lock','') + '<h2 style="margin:10px 0 4px">OmessengeR is locked</h2>' +
+        '<p class="si-sub" style="margin-bottom:14px">Enter your app PIN to continue.</p>' +
+        '<input id="appPinInput" class="input-glass" type="password" inputmode="numeric" placeholder="PIN" style="width:100%;text-align:center;font-size:20px;letter-spacing:6px">' +
+        '<div id="appPinErr" style="color:var(--danger);font-size:12px;margin-top:8px"></div>' +
+        '<button class="btn btn-primary" id="appPinGo" style="width:100%;margin-top:12px">Unlock</button>' +
+      '</div></div>';
+    var input = qs('#appPinInput'); if(input) input.focus();
+    function attempt(){ AppLock.check(input.value).then(function(ok){
+      if(ok){ after(); } else { qs('#appPinErr').textContent = 'Wrong PIN.'; input.value=''; }
+    }); }
+    qs('#appPinGo').addEventListener('click', attempt);
+    input.addEventListener('keydown', function(e){ if(e.key === 'Enter') attempt(); });
+  }
+};
+
 async function restoreNativeSession(){
   if(!OmBridge.available()) return;
   try {
@@ -4882,7 +5060,7 @@ async function restoreNativeSession(){
   } catch(e){ console.warn('[OM] native session restore skipped', e); }
 }
 async function main(){
-  try {
+  var start = async function(){
     await restoreNativeSession();
     var ok = await Session.init();
     if(!ok) return;
@@ -4940,10 +5118,10 @@ async function main(){
         location.reload();
       });
     }
-  } catch(err){
-    console.error('[OM] main() failed:', err);
-    renderConnectionError();
-  }
+  };
+  if(AppLock.enabled()){ AppLock.screen(start); return; }
+  try { await start(); }
+  catch(err){ console.error('[OM] main() failed:', err); renderConnectionError(); }
 }
 document.addEventListener('DOMContentLoaded', main);
 /* JS_PLACEHOLDER */
