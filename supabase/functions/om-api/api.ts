@@ -76,6 +76,31 @@ async function getUser(id: any): Promise<any | null> {
  * (lower(username)); a fresh install created by our migration uses a plain
  * column. Try with the field, then without it when Postgres rejects it.
  */
+/** Apply backend-enforced profile visibility before any profile data leaves
+ *  the server. `viewer` is the authenticated user row (or null). */
+function visibleProfile(viewer: any, u: any, isContact = false): any {
+  if (!u) return null;
+  const out = publicUser(u);
+  const isSelf = !!(viewer && viewer.id === u.id);
+  const contact = isContact || isSelf || !!(viewer && (viewer.role === 'admin' || u.role === 'admin'));
+  const allowed = (v: any) => v === 'everyone' || (v === 'contacts' && (contact || isSelf)) || isSelf;
+  const active = u.active_profile === 'public' ? 'public' : 'personal';
+  out.active_profile = active;
+  out.profile_updated_at = u.profile_updated_at || null;
+  if (active === 'public') {
+    out.display_name = u.public_display_name || u.username;
+    out.about = allowed(u.about_visibility) ? (u.public_about || '') : '';
+    out.avatar_url = allowed(u.avatar_visibility) ? (u.public_avatar_url || '') : '';
+  } else {
+    out.about = allowed(u.about_visibility) ? (u.about || '') : '';
+    out.avatar_url = allowed(u.avatar_visibility) ? (u.avatar_url || '') : '';
+  }
+  if (!allowed(u.last_seen_visibility)) out.last_seen = null;
+  if (!allowed(u.online_visibility)) out.online = null;
+  out.read_receipts_enabled = u.read_receipts_enabled !== false;
+  return out;
+}
+
 async function insertUser(row: any): Promise<[boolean, any[]]> {
   let r = await sb.insert('users', row);
   if (r.status >= 400 && /generated column|non-DEFAULT value/i.test(String(r.error))) {
@@ -526,18 +551,29 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     if (A === 'update_profile') {
       const user = await requireAuth(ctx);
       const patch: any = {};
-      for (const [k, f] of [['display_name', 'display_name'], ['about', 'about'], ['avatar_url', 'avatar_url']]) {
+      for (const [k, f] of [['display_name', 'display_name'], ['about', 'about'], ['avatar_url', 'avatar_url'],
+        ['public_display_name', 'public_display_name'], ['public_about', 'public_about'], ['public_avatar_url', 'public_avatar_url']]) {
         if (ctx.body[k] !== undefined) patch[f] = clean(ctx.body[k]);
       }
+      for (const k of ['avatar_visibility', 'about_visibility', 'last_seen_visibility', 'online_visibility']) {
+        const v = clean(p(k));
+        if (['everyone', 'contacts', 'nobody'].includes(v)) patch[k] = v;
+      }
+      if (ctx.body.read_receipts_enabled !== undefined) patch.read_receipts_enabled = !!ctx.body.read_receipts_enabled;
+      const active = clean(p('active_profile'));
+      if (active === 'personal' || active === 'public') patch.active_profile = active;
       if (!Object.keys(patch).length) return fail('Nothing to update.', null, 200, ctx.rid);
+      patch.profile_updated_at = nowIso();
       await sb.update('users', 'id=eq.' + enc(user.id), patch);
       return ok(null, 'Profile updated.', 200, ctx.rid);
     }
 
     if (A === 'user_get') {
-      await requireAuth(ctx);
-      const user = await getUser(clean(p('target_id')));
-      return user ? ok({ user: publicUser(user) }, '', 200, ctx.rid) : fail('User not found.', null, 200, ctx.rid);
+      const viewer = await requireAuth(ctx);
+      const target = await getUser(clean(p('target_id')));
+      if (!target) return fail('User not found.', null, 200, ctx.rid);
+      const contact = target.id === viewer.id || (await hasAcceptedFollow(viewer.id, target.id));
+      return ok({ user: visibleProfile(viewer, target, contact) }, '', 200, ctx.rid);
     }
 
     if (A === 'set_public_key' || A === 'set_crypto_caps' || A === 'set_fcm_token' || A === 'set_push_topic') {
@@ -599,8 +635,10 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!q) return ok({ users: [] }, '', 200, ctx.rid);
       const r = await sb.query('users', 'username_lower=ilike.*' + enc(q) + '*&select=*&limit=20');
       const rows = (Array.isArray(r.data) ? r.data : []).filter((x: any) => x.id !== user.id);
-      // Only public profile fields are returned.
-      return ok({ users: rows.map(publicUser) }, '', 200, ctx.rid);
+      // Search results are subject to the same backend-enforced visibility.
+      const out = [];
+      for (const row of rows) out.push(visibleProfile(user, row, await hasAcceptedFollow(user.id, row.id)));
+      return ok({ users: out }, '', 200, ctx.rid);
     }
 
     if (A === 'follow_request') {

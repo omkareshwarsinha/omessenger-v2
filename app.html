@@ -126,7 +126,8 @@ button,input,textarea{font-family:inherit}
    correctly. --app-vh is kept in sync with visualViewport by JS (see
    ViewportFix below); 100dvh is a CSS-only fallback for the instant before
    JS runs / on browsers without visualViewport support. */
-#app{position:relative;z-index:1;height:100vh;height:100dvh;height:var(--app-vh,100dvh);min-height:0;display:flex;touch-action:pan-y}
+html,body{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+#app{position:relative;z-index:1;height:100vh;height:100dvh;height:var(--app-vh,100dvh);max-height:var(--app-vh,100dvh);width:100%;max-width:100vw;min-height:0;display:flex;touch-action:pan-y;overflow:hidden}
 .scroll-y,.messages-wrap,.modal,.jarvis-body,.table-scroll{
   -webkit-overflow-scrolling:touch;
   overscroll-behavior:contain;
@@ -398,8 +399,8 @@ button,input,textarea{font-family:inherit}
 .switch.on .knob{transform:translateX(18px)}
 .profile-hero{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:20px}
 .profile-hero .avatar{width:80px;height:80px;font-size:28px;margin-bottom:10px}
-.theme-row{display:flex;gap:8px}
-.theme-opt{flex:1;padding:12px;border-radius:13px;border:1px solid var(--input-border);background:var(--input-bg);text-align:center;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-mute)}
+.theme-row{display:flex;gap:8px;flex-wrap:wrap;width:100%}
+.theme-opt{flex:1 1 calc(50% - 8px);min-width:0;max-width:100%;padding:11px 8px;border-radius:13px;border:1px solid var(--input-border);background:var(--input-bg);text-align:center;cursor:pointer;font-size:12px;font-weight:600;color:var(--text-mute);line-height:1.25;overflow-wrap:anywhere;white-space:normal;box-sizing:border-box}
 .theme-opt.active{border-color:var(--accent-2);color:var(--text);background:var(--glass)}
 
 /* ---------------- JARVIS ---------------- */
@@ -2387,6 +2388,29 @@ function renderKeyChangeBanner(otherUser){
   qs('#keyChangeKeep').addEventListener('click', function(){ banner.remove(); });
 }
 
+async function openProfileModal(userId){
+  if(!userId) return;
+  var res = await api('user_get', { target_id: userId });
+  if(!res.ok){ Toast.err(res.message || 'Could not open profile.'); return; }
+  var u = res.data.user;
+  var name = NicknameStore.nameFor(u) || u.display_name || u.username;
+  var isContact = !!(State.conversations || []).some(function(c){ return c.user && c.user.id === u.id; });
+  ModalUI.open(
+    '<div style="text-align:center">' +
+      '<div class="avatar" style="width:88px;height:88px;font-size:30px;margin:0 auto 10px">' +
+        (u.avatar_url ? '<img src="' + escapeHtml(u.avatar_url) + '" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">' : initials(name)) + '</div>' +
+      '<h2 style="margin:0">' + escapeHtml(name) + '</h2>' +
+      '<p class="si-sub">@' + escapeHtml(u.username || '') + (u.role === 'admin' ? ' · Admin' : '') + '</p>' +
+    '</div>' +
+    (u.about ? '<div class="settings-card" style="padding:12px;margin-top:12px"><h4 style="font-size:12px">About</h4><p style="font-size:13px">' + escapeHtml(u.about) + '</p></div>' : '') +
+    '<div class="modal-actions" style="margin-top:14px">' +
+      '<button class="btn btn-ghost" id="profClose">Close</button>' +
+      (u.id !== State.user.id && isContact ? '<button class="btn btn-primary" id="profMsg">Message</button>' : '') +
+    '</div>'
+  );
+  qs('#profClose').addEventListener('click', ModalUI.close);
+  if(qs('#profMsg')) qs('#profMsg').addEventListener('click', function(){ ModalUI.close(); Router.navigate('chat/' + u.id); });
+}
 async function openChatWindow(userId){
   State.activeChatUserId = userId;
   State.replyingTo = null;
@@ -2423,8 +2447,8 @@ function chatWindowSkeleton(otherUser){
   var shownName = NicknameStore.nameFor(otherUser);
   return '<div class="chat-header">' +
       '<button class="icon-btn back-btn" id="chatBackBtn" aria-label="Back">' + icon('back') + '</button>' +
-      '<div class="avatar small">' + initials(shownName) + '</div>' +
-      '<div class="chat-title" id="chatTitleBtn" title="Tap to set a nickname"><div class="name"><span id="chatNameText">' + escapeHtml(shownName) + '</span>' +
+      '<div class="avatar small" id="chatAvatarBtn" style="cursor:pointer">' + initials(shownName) + '</div>' +
+      '<div class="chat-title" id="chatTitleBtn" title="Tap to open profile"><div class="name"><span id="chatNameText">' + escapeHtml(shownName) + '</span>' +
         (otherUser.role === 'admin' ? '<span class="role-pill">Admin</span>' : '') + icon('edit', 'nickname-pencil') + '</div>' +
         '<div class="status" id="chatStatus">' + (online ? 'online' : 'offline') + '</div></div>' +
       '<div class="chat-actions">' +
@@ -3102,7 +3126,9 @@ function wireChatWindowEvents(otherUser){
   });
   sendBtn.addEventListener('click', function(){ sendChatMessage(otherUser); });
 
-  qs('#chatTitleBtn').addEventListener('click', function(){ openNicknameEditor(otherUser); });
+  qs('#chatTitleBtn').addEventListener('click', function(){ openProfileModal(otherUser.id); });
+  var pencil = qs('.nickname-pencil'); if(pencil) pencil.addEventListener('click', function(e){ e.stopPropagation(); openNicknameEditor(otherUser); });
+  var avatarBtn = qs('#chatAvatarBtn'); if(avatarBtn) avatarBtn.addEventListener('click', function(){ openProfileModal(otherUser.id); });
   qs('#chatUnfollowBtn').addEventListener('click', function(){
     ModalUI.open(
       '<h3>' + icon('x') + ' Unfollow ' + escapeHtml(otherUser.display_name || otherUser.username) + '?</h3>' +
@@ -3808,6 +3834,11 @@ async function loadDeviceList(){
     });
   });
 }
+function visOpts(selected){
+  return [['everyone','Everyone'],['contacts','My contacts'],['nobody','Nobody']].map(function(o){
+    return '<option value="' + o[0] + '"' + (o[0] === selected ? ' selected' : '') + '>' + o[1] + '</option>';
+  }).join('');
+}
 function renderSettings(){
   var u = State.user;
   qs('#contentPane').innerHTML =
@@ -3820,6 +3851,21 @@ function renderSettings(){
         '<input id="stDisplayName" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px" value="' + escapeHtml(u.display_name || '') + '">' +
         '<label style="font-size:12px;color:var(--text-mute)">About</label>' +
         '<textarea id="stAbout" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px;min-height:60px">' + escapeHtml(u.about || '') + '</textarea>' +
+        '<label style="font-size:12px;color:var(--text-mute)">Active profile</label>' +
+        '<select id="stActiveProfile" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px">' +
+          '<option value="personal"' + (u.active_profile !== 'public' ? ' selected' : '') + '>Personal</option>' +
+          '<option value="public"' + (u.active_profile === 'public' ? ' selected' : '') + '>Public</option></select>' +
+        '<label style="font-size:12px;color:var(--text-mute)">Public display name</label>' +
+        '<input id="stPublicName" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px" value="' + escapeHtml(u.public_display_name || '') + '" placeholder="Shown when Public profile is active">' +
+        '<label style="font-size:12px;color:var(--text-mute)">Public About</label>' +
+        '<textarea id="stPublicAbout" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px;min-height:50px" placeholder="Shown when Public profile is active">' + escapeHtml(u.public_about || '') + '</textarea>' +
+        '<label style="font-size:12px;color:var(--text-mute)">Avatar visible to</label>' +
+        '<select id="stAvatarVis" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px">' + visOpts(u.avatar_visibility || 'everyone') + '</select>' +
+        '<label style="font-size:12px;color:var(--text-mute)">About visible to</label>' +
+        '<select id="stAboutVis" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px">' + visOpts(u.about_visibility || 'everyone') + '</select>' +
+        '<label style="font-size:12px;color:var(--text-mute)">Last seen visible to</label>' +
+        '<select id="stLastSeenVis" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px">' + visOpts(u.last_seen_visibility || 'contacts') + '</select>' +
+        '<label style="display:flex;gap:8px;align-items:center;margin-bottom:12px;font-size:12.5px"><input type="checkbox" id="stReadReceipts"' + (u.read_receipts_enabled !== false ? ' checked' : '') + '> Send read receipts</label>' +
         '<button class="btn btn-primary" id="saveProfileBtn" style="width:100%">Save changes</button>' +
       '</div></div>' +
       '<div class="settings-section"><h4>Appearance</h4>' +
@@ -3897,9 +3943,19 @@ function renderSettings(){
   if(window.OmPush) OmPush.initUI();
   qs('#saveProfileBtn').addEventListener('click', async function(){
     var dn = qs('#stDisplayName').value.trim(), ab = qs('#stAbout').value.trim();
-    var res = await api('update_profile', { display_name: dn, about: ab });
+    var payload = {
+      display_name: dn, about: ab,
+      active_profile: qs('#stActiveProfile').value,
+      public_display_name: qs('#stPublicName').value.trim(),
+      public_about: qs('#stPublicAbout').value.trim(),
+      avatar_visibility: qs('#stAvatarVis').value,
+      about_visibility: qs('#stAboutVis').value,
+      last_seen_visibility: qs('#stLastSeenVis').value,
+      read_receipts_enabled: qs('#stReadReceipts').checked
+    };
+    var res = await api('update_profile', payload);
     if(res.ok){
-      State.user.display_name = dn; State.user.about = ab;
+      Object.assign(State.user, payload);
       localStorage.setItem('om_user', JSON.stringify(State.user));
       Toast.ok('Profile updated.'); renderSettings();
     } else Toast.err(res.message || 'Could not update profile.');
