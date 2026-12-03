@@ -2,7 +2,7 @@
  * SECURITY: only public static assets are cached. No API responses, tokens,
  * private keys, recovery phrases or user data are ever stored in Cache Storage.
  */
-const SHELL = 'omessenger-shell-v2';
+const SHELL = 'omessenger-shell-v3';
 const SHELL_FILES = [
   './', './index.html', './app.html', './404.html', './legal.css', './manifest.json',
   './assets/js/om-config.js', './assets/js/om-push.js',
@@ -23,6 +23,18 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname.indexOf('/functions/') !== -1) return;
   if (url.pathname.indexOf('/rest/') !== -1) return;
   if (url.search && url.searchParams.has('action')) return;      // never cache API calls
+  const isHtml = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
+  if (isHtml) {
+    // Network-first for pages so updates actually reach the user. Cache is
+    // only the offline fallback.
+    e.respondWith(
+      fetch(req).then((res) => {
+        if (res && res.ok) { const copy = res.clone(); caches.open(SHELL).then((c) => c.put(req, copy)); }
+        return res;
+      }).catch(() => caches.match(req).then((c) => c || caches.match('./index.html')))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(req).then((cached) => {
       const network = fetch(req).then((res) => {
