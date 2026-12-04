@@ -1358,6 +1358,12 @@ var OfflineStore = {
 /* ---------------------------------------------------------------------------
    5c. CONNECTIVITY — banner + outbox flush on reconnect
 --------------------------------------------------------------------------- */
+window.OM_offlineState = function(offline){
+  try{
+    var el = qs('#connBanner');
+    if(el){ el.textContent = offline ? 'Offline — showing cached conversations.' : 'Back online.'; el.className = 'conn-banner show' + (offline ? '' : ' reconnected'); }
+  }catch(e){}
+};
 var Connectivity = {
   flushing: false,
   showBanner(state){

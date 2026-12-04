@@ -615,25 +615,8 @@ footer.foot b{color:var(--text-dim)}
           : 'The messaging server did not confirm its Google configuration. Try again once the backend is deployed.';
         return;
       }
-      // In the native Android shell use the OS account picker — WebView's
-      // embedded Google Sign-In is frequently blocked by Google.
-      if(window.AndroidBridge && window.AndroidBridge.handleCommand){
-        box.innerHTML = '<button class="btn btn-primary" id="nativeGoogleBtn" style="width:100%">Continue with Google</button>';
-        document.getElementById('nativeGoogleBtn').addEventListener('click', function(){
-          var id = 'g' + Date.now();
-          window.__omGoogleId = id;
-          window.handleNativeEvent = function(event, dataJson){
-            var data; try{ data = typeof dataJson === 'string' ? JSON.parse(dataJson) : dataJson; }catch(e){ data = {}; }
-            if(data._id !== window.__omGoogleId) return;
-            if(data.result && typeof data.result === 'string') handleGoogleCredential({ credential: data.result });
-            else { showMsg('Google sign-in was cancelled or failed.'); initGoogle(); }
-          };
-          try { window.AndroidBridge.handleCommand('googleSignIn', JSON.stringify({ _id: id })); }
-          catch(e){ showMsg('Native Google Sign-In is unavailable in this build.'); }
-        });
-        document.getElementById('googleSetupMsg').textContent='Signs in with your Android Google account. Google never shares your password.';
-        return;
-      }
+      // Official Google Identity Services button in every environment,
+      // including the Android WebView shell. No fake/custom Google UI.
       var wait=function(){
         if(!window.google || !google.accounts || !google.accounts.id){ setTimeout(wait,100); return; }
         google.accounts.id.initialize({client_id:cfg.data.client_id,callback:handleGoogleCredential,auto_select:false,cancel_on_tap_outside:true});
