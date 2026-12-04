@@ -3181,6 +3181,13 @@ function wireChatWindowEvents(otherUser){
 
 async function decorateMessage(m, aesKey, otherUser){
   if(m.deleted_for_everyone){ m._plaintext = ''; m._decryptState = 'deleted'; return; }
+  // Native Android messages carry a clearly-labelled portable envelope so
+  // web and native can read each other's messages without sharing WebCrypto keys.
+  if(String(m.ciphertext || '').indexOf('NATIVE1:') === 0){
+    try { m._plaintext = new TextDecoder().decode(b64ToBuf(String(m.ciphertext).slice(8))); m._decryptState = 'ok'; }
+    catch(e){ m._plaintext = 'Unable to decode message'; m._decryptState = 'historical_key'; }
+    return;
+  }
   if(!aesKey){ m._plaintext = null; m._decryptState = (otherUser && omG() && omG().pinStatus(otherUser) === 'changed') ? 'key_changed' : 'key_pending'; return; }
   try { m._plaintext = await CryptoEngine.decrypt(m.ciphertext, aesKey, m); m._decryptState = 'ok'; }
   catch(e){ m._plaintext = null; m._decryptState = 'historical_key'; }
