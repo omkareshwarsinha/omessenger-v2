@@ -173,7 +173,8 @@ h1,h2,h3,.brand-word{font-family:'Sora',ui-sans-serif,system-ui,sans-serif}
 .link{color:var(--accent-2);cursor:pointer;font-weight:600;text-decoration:none}
 .link:hover{text-decoration:underline}
 
-.msg{font-size:13px;border-radius:11px;padding:10px 12px;margin-bottom:14px;display:none;align-items:flex-start;gap:8px;line-height:1.4}
+.msg{font-size:13px;border-radius:11px;padding:10px 12px;margin-bottom:14px;display:none;align-items:flex-start;gap:8px;line-height:1.4;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word}
+.msg span{min-width:0;overflow-wrap:anywhere}
 .msg.show{display:flex}
 .msg.err{background:rgba(251,113,133,.12);color:var(--danger);border:1px solid rgba(251,113,133,.25)}
 .msg.ok{background:rgba(52,211,153,.12);color:var(--success);border:1px solid rgba(52,211,153,.25)}
