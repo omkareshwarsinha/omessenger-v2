@@ -332,7 +332,9 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     }
 
     if (A === 'google_config') {
-      const clientId = env('GOOGLE_WEB_CLIENT_ID', '');
+      // Backend verifies a comma-separated audience list (web + Android), but
+      // GIS must receive exactly ONE Web client ID or it throws invalid_client.
+      const clientId = env('GOOGLE_WEB_CLIENT_ID', '').split(',')[0].trim();
       return ok({ enabled: !!clientId, client_id: clientId || null }, '', 200, ctx.rid);
     }
 

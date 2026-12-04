@@ -1023,6 +1023,15 @@ var NotificationEngine = {
         var res = await api('notification_poll', {});
         if(!res.ok || !res.data || !res.data.notifications || !res.data.notifications.length) return;
         var kinds = res.data.notifications.map(function(n){ return n.type; });
+        // Show a real notification on web and in the native shell.
+        res.data.notifications.forEach(function(n){
+          if(document.hidden || OmBridge.available()){
+            try{
+              if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id });
+              else if('Notification' in window && Notification.permission === 'granted') new Notification(n.title || 'OmessengeR', { body: n.body || 'New message', tag: n.tag || n.id });
+            }catch(e){}
+          }
+        });
         if(State.activeChatUserId && kinds.indexOf('message') !== -1){
           var other = State.otherUserCache[State.activeChatUserId];
           if(other) syncRecentMessages(other);
@@ -3921,7 +3930,6 @@ function renderSettings(){
         '<button class="btn btn-ghost" id="backupKeyBtn" style="width:100%;margin-top:8px">' + icon('shield') + ' Back up key with passphrase</button>' +
         '<button class="btn btn-ghost" id="restoreKeyBtn" style="width:100%;margin-top:8px">' + icon('download') + ' Restore key backup</button>' +
         '<button class="btn btn-ghost" id="regenKeyBtn" style="width:100%;margin-top:8px;color:var(--danger)">I understand — generate a new key</button>' +
-        '<button class="btn btn-ghost" id="appLockBtn" style="width:100%;margin-top:8px">' + (AppLock.enabled() ? 'Disable app lock' : 'Set app lock PIN') + '</button>' +
       '</div></div></div>' +
       '<div class="settings-section"><h4>Device Trust</h4>' +
       '<div class="trust-card">' +
@@ -3988,23 +3996,6 @@ function renderSettings(){
       Toast.ok('Local key cleared — regenerating…');
       setTimeout(function(){ location.reload(); }, 700);
     } catch(e){ Toast.err('Could not clear the local key.'); }
-  });
-  if(qs('#appLockBtn')) qs('#appLockBtn').addEventListener('click', function(){
-    if(AppLock.enabled()){
-      AppLock.clear(); Toast.ok('App lock disabled.'); renderSettings(); return;
-    }
-    ModalUI.open(
-      '<h3>' + icon('lock') + ' Set app lock PIN</h3>' +
-      '<p class="si-sub" style="margin:8px 0">4–8 digits. Stored only as a hash on this device.</p>' +
-      '<input id="newAppPin" class="input-glass" type="password" inputmode="numeric" placeholder="PIN" style="width:100%;text-align:center">' +
-      '<div class="modal-actions"><button class="btn btn-ghost" id="pinCancel">Cancel</button><button class="btn btn-primary" id="pinSave">Save</button></div>'
-    );
-    qs('#pinCancel').addEventListener('click', ModalUI.close);
-    qs('#pinSave').addEventListener('click', async function(){
-      var ok = await AppLock.set(qs('#newAppPin').value);
-      if(!ok){ Toast.err('Use 4–8 digits.'); return; }
-      ModalUI.close(); Toast.ok('App lock enabled.'); renderSettings();
-    });
   });
   if(qs('#backupKeyBtn')) qs('#backupKeyBtn').addEventListener('click', function(){
     ModalUI.open(
@@ -5083,40 +5074,6 @@ ViewportFix.init();
 
 /* Optional local app lock. PIN is stored only as a SHA-256 digest in
    localStorage — this deters casual access, it is not server-side security. */
-var AppLock = {
-  KEY: 'om_app_pin',
-  enabled(){ return !!localStorage.getItem(this.KEY); },
-  async set(pin){
-    if(!/^\d{4,8}$/.test(String(pin||''))) return false;
-    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(pin)));
-    localStorage.setItem(this.KEY, bufToB64(new Uint8Array(digest)));
-    return true;
-  },
-  clear(){ localStorage.removeItem(this.KEY); },
-  async check(pin){
-    var stored = localStorage.getItem(this.KEY); if(!stored) return true;
-    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(pin||'')));
-    return bufToB64(new Uint8Array(digest)) === stored;
-  },
-  screen(after){
-    var app = qs('#app'); if(!app) return;
-    app.innerHTML = '<div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg)">' +
-      '<div class="glass-strong" style="max-width:340px;width:100%;padding:28px;border-radius:22px;text-align:center">' +
-        icon('lock','') + '<h2 style="margin:10px 0 4px">OmessengeR is locked</h2>' +
-        '<p class="si-sub" style="margin-bottom:14px">Enter your app PIN to continue.</p>' +
-        '<input id="appPinInput" class="input-glass" type="password" inputmode="numeric" placeholder="PIN" style="width:100%;text-align:center;font-size:20px;letter-spacing:6px">' +
-        '<div id="appPinErr" style="color:var(--danger);font-size:12px;margin-top:8px"></div>' +
-        '<button class="btn btn-primary" id="appPinGo" style="width:100%;margin-top:12px">Unlock</button>' +
-      '</div></div>';
-    var input = qs('#appPinInput'); if(input) input.focus();
-    function attempt(){ AppLock.check(input.value).then(function(ok){
-      if(ok){ after(); } else { qs('#appPinErr').textContent = 'Wrong PIN.'; input.value=''; }
-    }); }
-    qs('#appPinGo').addEventListener('click', attempt);
-    input.addEventListener('keydown', function(e){ if(e.key === 'Enter') attempt(); });
-  }
-};
-
 async function restoreNativeSession(){
   if(!OmBridge.available()) return;
   try {
@@ -5189,7 +5146,6 @@ async function main(){
       });
     }
   };
-  if(AppLock.enabled()){ AppLock.screen(start); return; }
   try { await start(); }
   catch(err){ console.error('[OM] main() failed:', err); renderConnectionError(); }
 }
