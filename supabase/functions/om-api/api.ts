@@ -314,6 +314,21 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
   const p = (k: string, d: any = '') => (ctx.body && ctx.body[k] !== undefined ? ctx.body[k] : d);
 
   try {
+    // ---- client crash report (admin sees it in Audit log) ----
+    if (A === 'client_crash') {
+      if (!await allow(ctx, 'crash_' + ctx.clientIp, 20, 900)) return ok(null, '', 200, ctx.rid);
+      const message = String(p('message') || '').slice(0, 600);
+      const stack = String(p('stack') || '').slice(0, 2500);
+      if (message) {
+        await sb.insert('audit_logs', {
+          id: newId(), actor_id: null, admin_id: null, target_id: null,
+          action: 'client_crash', details: { message, stack, platform: clean(p('platform')) || 'web' },
+          created_at: nowIso(),
+        });
+      }
+      return ok(null, '', 200, ctx.rid);
+    }
+
     // ---- public / diagnostics ----
     if (A === 'health') {
       const r = await sb.query('users', 'select=id&limit=1');
