@@ -725,7 +725,15 @@ html,body{-webkit-tap-highlight-color:transparent}
     -webkit-backdrop-filter:blur(8px) saturate(120%)!important;
     backdrop-filter:blur(8px) saturate(120%)!important;
   }
-  .aurora span{filter:blur(36px);opacity:.3}
+  /* A full-screen blurred layer is one of the most expensive things a phone
+     GPU can composite. On mobile, drop it entirely and paint the same mood
+     with cheap static gradients — identical look, no per-frame cost. */
+  .aurora{display:none!important}
+  body{background-image:
+    radial-gradient(1200px 800px at 8% -12%, var(--bg-grad-1), transparent 62%),
+    radial-gradient(900px 700px at 112% 112%, var(--bg-grad-2), transparent 62%),
+    radial-gradient(700px 620px at 62% 48%, var(--bg-grad-3), transparent 68%);
+    background-attachment:scroll}
   .modal-backdrop{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
   /* Stop the continuous decorative rotation; it forces a repaint every frame. */
   .jarvis-orb::before{animation:none!important}
