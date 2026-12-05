@@ -1248,17 +1248,28 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       return ok(null, 'Updated.', 200, ctx.rid);
     }
 
-    if (A === 'group_add_member' || A === 'group_remove_member' || A === 'group_leave') {
+    if (A === 'group_leave') {
+      // Leaving is a member action, not an admin one. It used to share the
+      // admin-only branch below, so a normal member could never leave.
+      const user = await requireAuth(ctx);
+      const gid = clean(p('group_id'));
+      if (!gid) return fail('Missing group id.', null, 200, ctx.rid);
+      const [, mem] = await sb.strictQuery('group_members',
+        'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id) + '&status=eq.active&select=role&limit=1');
+      if (!mem.length) return fail('You are not a member of this group.', null, 200, ctx.rid);
+      await sb.update('group_members',
+        'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id), { status: 'left', updated_at: nowIso() });
+      return ok(null, 'You left the group.', 200, ctx.rid);
+    }
+
+    if (A === 'group_add_member' || A === 'group_remove_member') {
       const user = await requireAdminOfGroup(ctx, clean(p('group_id')));
       const gid = clean(p('group_id'));
-      if (A === 'group_leave') {
-        await sb.update('group_members',
-          'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(user.id), { status: 'left', updated_at: nowIso() });
-        return ok(null, 'You left the group.', 200, ctx.rid);
-      }
       const targetId = clean(p('target_id'));
       if (!targetId || targetId === user.id) return fail('Invalid target.', null, 200, ctx.rid);
       if (A === 'group_add_member') {
+        const contacts = await contactIdsFor(user.id);
+        if (!contacts.has(targetId)) return fail('You can only add people you have an accepted connection with.', null, 200, ctx.rid);
         const [, prior] = await sb.strictQuery('group_members',
           'group_id=eq.' + enc(gid) + '&user_id=eq.' + enc(targetId) + '&select=id&limit=1');
         if (prior.length) {

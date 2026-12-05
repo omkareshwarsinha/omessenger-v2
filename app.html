@@ -3140,7 +3140,8 @@ function openGroupInfoModal(group){
   });
   qs('#leaveGroupBtn').addEventListener('click', async function(){
     ModalUI.close();
-    await GroupEngine.leaveGroup(group);
+    var left = await GroupEngine.leaveGroup(group);
+    if(!left) return;
     Toast.ok('You left "' + group.name + '".');
     Router.navigate('chats');
   });
@@ -4959,7 +4960,8 @@ var GroupEngine = {
     await this.broadcastMeta(group);
   },
   async leaveGroup(group){
-    await api('group_leave', { group_id: group.groupId });
+    var res = await api('group_leave', { group_id: group.groupId });
+    if(!res || !res.ok){ Toast.err((res && res.message) || 'Could not leave the group.'); return false; }
     var wasOnlyAdmin = this.isAdmin(group) && group.admins.length === 1 && group.members.length > 1;
     group.members = group.members.filter(function(id){ return id !== State.user.id; });
     group.admins = group.admins.filter(function(id){ return id !== State.user.id; });
@@ -4974,6 +4976,7 @@ var GroupEngine = {
     await this.broadcastMeta(group);
     await OfflineStore.deleteGroup(group.groupId);
     delete this.groups[group.groupId];
+    return true;
   },
 
   async sendGroupMessage(group, text){
