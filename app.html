@@ -3014,18 +3014,28 @@ async function loadGroupMessages(group, isInitial){
   var convId = 'group_' + group.groupId;
   var existing = State.messagesByConv[convId] || [];
   var known = {}; existing.forEach(function(m){ known[m.id] = true; });
-  var newest = 0;
-  existing.forEach(function(m){ var t = new Date(m.created_at).getTime(); if(t > newest) newest = t; });
+  State.groupSyncSince = State.groupSyncSince || {};
   var params = { group_id: group.groupId, limit: 100 };
   // Only ask for what we don't already have. The old code pulled 200 rows and
   // re-decrypted all of them every 4 seconds — that was the group-chat freeze.
-  if(!isInitial && newest) params.since = new Date(newest - 1000).toISOString();
+  // The high-water mark is tracked on FETCH, not on decrypt: group rows are
+  // stored once per recipient, and the ones addressed to other members can
+  // never be decrypted here. Using the newest *decrypted* message as the mark
+  // made those foreign rows re-download on every tick.
+  if(!isInitial && State.groupSyncSince[convId]) params.since = State.groupSyncSince[convId];
   var res = await api('group_message_list', params);
   if(!res.ok) return;
-  var incoming = (res.data.messages || []).filter(function(m){ return m.msg_type === 'group_text' || m.msg_type === 'text'; });
-  var fresh = incoming.filter(function(m){ return !known[m.id] && m.sender_id !== State.user.id; });
+  var rows = res.data.messages || [];
+  var maxTs = 0;
+  rows.forEach(function(m){ var t = new Date(m.created_at).getTime(); if(t > maxTs) maxTs = t; });
+  if(maxTs){
+    var mark = new Date(maxTs - 1000).toISOString();
+    if(!State.groupSyncSince[convId] || new Date(mark) > new Date(State.groupSyncSince[convId])) State.groupSyncSince[convId] = mark;
+  }
+  var incoming = rows.filter(function(m){ return m.msg_type === 'group_text' || m.msg_type === 'text'; });
+  var fresh = incoming.filter(function(m){ return !known[m.id]; });
   await Promise.all(fresh.map(async function(m){
-    var sender = State.otherUserCache[m.sender_id];
+    var sender = (m.sender_id === State.user.id) ? State.user : State.otherUserCache[m.sender_id];
     if(!sender){
       if(State._missingUserIds && State._missingUserIds[m.sender_id]) return;
       var r = await api('user_get', { target_id: m.sender_id });
@@ -4952,21 +4962,36 @@ var GroupEngine = {
   async sendGroupMessage(group, text){
     if(group.announceOnly && !this.isAdmin(group)){ Toast.err('Only admins can post in this group.'); return null; }
     var targets = this.memberUsers(group);
+    var notifyOnce = true;
     for(var i = 0; i < targets.length; i++){
       var member = targets[i];
       try {
         var aesKey = await KeyManager.aesKeyFor(member);
         if(!aesKey) continue;
         var ciphertext = await CryptoEngine.encrypt(text, aesKey, { conv: 'group_' + group.groupId });
-        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_text', notify: i === 0 ? 'yes' : 'no' });
+        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_text', notify: notifyOnce ? 'yes' : 'no' });
+        notifyOnce = false;
       } catch(e){ console.warn('[OM] group send failed for', member.username, e); }
     }
+    // Own copy, encrypted to ourselves. Before this, your own group messages
+    // existed only as an optimistic local bubble and vanished on reload —
+    // the server rows are encrypted per-recipient and your key can't read
+    // them. One extra envelope keeps your own history.
+    var serverMsg = null;
+    try {
+      var selfKey = await KeyManager.aesKeyFor(State.user);
+      if(selfKey){
+        var selfCt = await CryptoEngine.encrypt(text, selfKey, { conv: 'group_' + group.groupId });
+        var sr = await api('group_message_send', { group_id: group.groupId, recipient_id: State.user.id, ciphertext: selfCt, msg_type: 'group_text', notify: 'no' });
+        if(sr && sr.ok && sr.data && sr.data.message) serverMsg = sr.data.message;
+      }
+    } catch(e){ console.warn('[OM] group self-copy failed', e); }
     group.updatedAt = Date.now();
     group.lastPreview = 'You: ' + text;
     await OfflineStore.saveGroup(group);
     // group_message_send always needs a real *other* recipient (see api.php notes), so my own
     // copy is added straight to local state, same optimistic-render pattern as a 1:1 send.
-    var localMsg = {
+    var localMsg = serverMsg ? Object.assign({}, serverMsg, { _plaintext: text, _decryptState: 'ok' }) : {
       id: 'local_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       conversation_id: 'group_' + group.groupId, sender_id: State.user.id, recipient_id: State.user.id,
       ciphertext: '', msg_type: 'group_text', created_at: new Date().toISOString(), _plaintext: text
