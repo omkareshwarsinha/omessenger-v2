@@ -2,7 +2,7 @@
  * SECURITY: only public static assets are cached. No API responses, tokens,
  * private keys, recovery phrases or user data are ever stored in Cache Storage.
  */
-const SHELL = 'omessenger-shell-v4';
+const SHELL = 'omessenger-shell-v5';
 const SHELL_FILES = [
   './', './index.html', './app.html', './404.html', './legal.css', './manifest.json',
   './assets/js/om-config.js', './assets/js/om-push.js',
