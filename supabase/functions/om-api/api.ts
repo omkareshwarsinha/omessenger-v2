@@ -872,8 +872,12 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       const user = await requireAuth(ctx);
       const other = clean(p('with_id'));
       const limit = Math.min(200, Math.max(1, Number(p('limit', 50)) || 50));
-      const r = await sb.query('messages',
-        'conversation_id=eq.' + enc(convId(user.id, other)) + '&select=*&order=created_at.asc&limit=' + limit);
+      const before = clean(p('before'));
+      // Newest window, not the oldest: without this a device with a long
+      // history opened on the first 50 messages and never saw recent ones.
+      let mq = 'conversation_id=eq.' + enc(convId(user.id, other)) + '&select=*&order=created_at.desc&limit=' + limit;
+      if (before) mq += '&created_at=lt.' + enc(before);
+      const r = await sb.query('messages', mq);
       return ok({ messages: Array.isArray(r.data) ? r.data : [] }, '', 200, ctx.rid);
     }
 
@@ -1295,7 +1299,14 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         } catch (e) { console.error('[OM ' + ctx.rid + '] group push failed — ' + e); }
         return ok({ message: inserted[0] }, '', 200, ctx.rid);
       }
-      const r = await sb.query('group_messages', 'group_id=eq.' + enc(gid) + '&select=*&order=created_at.asc&limit=200');
+      // Incremental sync: the client passes the newest message timestamp it
+      // already has, so a polling tick transfers only new rows instead of the
+      // whole history (which used to be re-decrypted on every tick).
+      const since = clean(p('since'));
+      const glimit = Math.min(200, Math.max(1, Number(p('limit', 100)) || 100));
+      let gq = 'group_id=eq.' + enc(gid) + '&select=*&order=created_at.desc&limit=' + glimit;
+      if (since) gq += '&created_at=gt.' + enc(since);
+      const r = await sb.query('group_messages', gq);
       return ok({ messages: Array.isArray(r.data) ? r.data : [], activities: [] }, '', 200, ctx.rid);
     }
 

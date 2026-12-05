@@ -690,6 +690,51 @@ button.theme-opt{cursor:pointer;min-height:44px}
   .group-attachments{margin:6px 0}
   .attachment-card{margin:6px 4px}
 }
+
+/* ==========================================================================
+   PERFORMANCE PASS — mobile smoothness.
+   Stacked backdrop-filter layers are the single biggest cause of jank on
+   mid-range phones: every scroll re-samples the blurred backdrop. Keep the
+   glass look on the fixed chrome only and use cheap translucency for the
+   scrolling content. Desktop keeps the full effect.
+   ========================================================================== */
+html,body{-webkit-tap-highlight-color:transparent}
+@media (max-width: 900px){
+  html[data-style] .glass,
+  html[data-style] .glass-strong,
+  html[data-style] .settings-card,
+  html[data-style] .stat-card,
+  html[data-style] .trust-card,
+  html[data-style] .list-pane,
+  html[data-style] .modal,
+  html[data-style] .toast,
+  html[data-style] .context-menu,
+  html[data-style] .row,
+  html[data-style] .bubble,
+  html[data-style] .attachment-card{
+    -webkit-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+  }
+  html[data-style] .chat-header,
+  html[data-style] .input-bar,
+  html[data-style] .nav-bottom,
+  html[data-style] .nav-rail{
+    -webkit-backdrop-filter:blur(8px) saturate(120%)!important;
+    backdrop-filter:blur(8px) saturate(120%)!important;
+  }
+  .aurora span{filter:blur(36px);opacity:.3}
+  .modal-backdrop{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+  /* Stop the continuous decorative rotation; it forces a repaint every frame. */
+  .jarvis-orb::before{animation:none!important}
+}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.001ms!important;
+    scroll-behavior:auto!important;
+  }
+}
 </style>
 </head>
 <body>
@@ -1060,7 +1105,7 @@ var NotificationEngine = {
         }
         loadConversations().then(renderConvListRows).catch(function(){});
       } catch(e){}
-    }, 5000);
+    }, 15000, true);
   },
   stop(){ Poller.stop('notifications'); this.started = false; }
 };
@@ -1971,10 +2016,13 @@ function renderKeyRecoveryScreen(){
 var Poller = {
   timers: {},
   inFlight: {},
-  start(name, fn, ms){
+  start(name, fn, ms, always){
     this.stop(name);
     var self = this;
     var tick = function(){
+      // Smoothness/battery: a hidden tab must not keep hammering the network.
+      // Realtime pings and the notifications relay cover the hidden case.
+      if(!always && typeof document !== 'undefined' && document.hidden) return;
       if(self.inFlight[name]) return; // previous tick for this poller hasn't resolved yet — skip, don't stack
       self.inFlight[name] = true;
       Promise.resolve().then(fn).catch(function(err){ console.warn('[OM] poller "' + name + '" failed', err); }).then(function(){
@@ -2218,6 +2266,16 @@ async function renderConvListRows(){
   var wrap = qs('#convList');
   if(!wrap) return;
   var groups = GroupEngine.myGroups();
+  // Cheap signature first: skip decrypting previews and rebuilding the list
+  // when nothing visible changed. This was re-rendering every 30s (and on
+  // every realtime ping), reloading avatars and re-decrypting each preview.
+  var sig = (State.user ? State.user.id : '') + '|' + State.conversations.map(function(c){
+    var lm = c.last_message;
+    return c.user.id + ':' + (lm ? (lm.id + ':' + String(lm.ciphertext || '').length + ':' + (lm.read_at || '') + ':' + (lm.deleted_for_everyone ? 1 : 0)) : '') + ':' + (c.unread_count || 0) + ':' + (c.user.avatar_url || '') + ':' + NicknameStore.nameFor(c.user);
+  }).join('|') + '||g:' + groups.map(function(g){ return g.groupId + ':' + (g.updatedAt || '') + ':' + g.name; }).join(',') + '||a:' + (State.activeChatUserId || State.activeGroupId || '');
+  if(sig === State._convSig && wrap.getAttribute('data-rendered') === '1') return;
+  State._convSig = sig;
+  wrap.setAttribute('data-rendered', '1');
   if(State.conversations.length === 0 && groups.length === 0){
     wrap.innerHTML = '<div class="empty-state">' + icon('chat') +
       '<h3>No conversations yet</h3><p>Go to Discover and follow someone — once accepted, you can start chatting.</p></div>';
@@ -2466,8 +2524,8 @@ async function openChatWindow(userId){
   wireChatWindowEvents(otherUser);
   verifyComposerVisible();
   await syncRecentMessages(otherUser, true);
-  Poller.start('chatMessages', function(){ syncRecentMessages(otherUser); }, 2000);
-  Poller.start('typing', function(){ pollTyping(otherUser); }, 2500);
+  Poller.start('chatMessages', function(){ syncRecentMessages(otherUser); }, 5000);
+  Poller.start('typing', function(){ pollTyping(otherUser); }, 5000);
   renderConvListRows();
   if(State.pendingSharePayload){
     prefillComposer(State.pendingSharePayload);
@@ -2687,7 +2745,12 @@ function renderGroupComposerBar(group){
 
 async function refreshGroupAttachments(group){
   var res=await api('file_list',{group_id:group.groupId});
-  State.attachmentsByConv=State.attachmentsByConv||{}; State.attachmentsByConv['group_'+group.groupId]=res.ok?(res.data.attachments||[]):[];
+  var key='group_'+group.groupId, next=res.ok?(res.data.attachments||[]):[];
+  State.attachmentsByConv=State.attachmentsByConv||{}; State._attSig=State._attSig||{};
+  var sig=next.map(function(a){ return a.id+':'+(a.upload_state||''); }).join(',');
+  State.attachmentsByConv[key]=next;
+  if(sig===State._attSig[key]) return;
+  State._attSig[key]=sig;
   renderGroupMessagesWrap(group,false);
 }
 /* ---------------------------------------------------------------------------
@@ -2947,32 +3010,43 @@ async function renderGroupMessagesWrap(group, scrollToBottom){
 
 async function loadGroupMessages(group, isInitial){
   var convId = 'group_' + group.groupId;
-  var res = await api('group_message_list', { group_id: group.groupId, limit: 60 });
+  var existing = State.messagesByConv[convId] || [];
+  var known = {}; existing.forEach(function(m){ known[m.id] = true; });
+  var newest = 0;
+  existing.forEach(function(m){ var t = new Date(m.created_at).getTime(); if(t > newest) newest = t; });
+  var params = { group_id: group.groupId, limit: 100 };
+  // Only ask for what we don't already have. The old code pulled 200 rows and
+  // re-decrypted all of them every 4 seconds — that was the group-chat freeze.
+  if(!isInitial && newest) params.since = new Date(newest - 1000).toISOString();
+  var res = await api('group_message_list', params);
   if(!res.ok) return;
-  var self = this;
-  var decrypted = await Promise.all(res.data.messages.map(async function(m){
-    if(m.msg_type !== 'group_text') return null;
+  var incoming = (res.data.messages || []).filter(function(m){ return m.msg_type === 'group_text'; });
+  var fresh = incoming.filter(function(m){ return !known[m.id] && m.sender_id !== State.user.id; });
+  await Promise.all(fresh.map(async function(m){
     var sender = State.otherUserCache[m.sender_id];
     if(!sender){
+      if(State._missingUserIds && State._missingUserIds[m.sender_id]) return;
       var r = await api('user_get', { target_id: m.sender_id });
       if(r.ok){ sender = r.data.user; State.otherUserCache[sender.id] = sender; }
+      else { State._missingUserIds = State._missingUserIds || {}; State._missingUserIds[m.sender_id] = 1; return; }
     }
-    if(m.sender_id === State.user.id){ m._plaintext = null; return m; } // my own fanned-out copies carry no ciphertext I can read back; the optimistic local copy already covers my own sent messages
-    if(!sender) return null;
     try {
       var aesKey = await KeyManager.aesKeyFor(sender);
       m._plaintext = aesKey ? await CryptoEngine.decrypt(m.ciphertext, aesKey, m) : null;
     } catch(e){ m._plaintext = null; }
-    return m;
   }));
-  decrypted = decrypted.filter(function(m){ return m && m.sender_id !== State.user.id; }); // avoid duplicating the optimistic local copies of my own sends
-  var existing = (State.messagesByConv[convId] || []).filter(function(m){ return m.sender_id === State.user.id; }); // keep my own local-only copies
-  decrypted.forEach(function(m){ if(!existing.some(function(e){ return e.id === m.id; })) existing.push(m); });
-  existing.sort(function(a, b){ return new Date(a.created_at) - new Date(b.created_at); });
-  State.messagesByConv[convId] = existing;
-  renderGroupMessagesWrap(group, isInitial);
-  group.unreadCount = 0;
-  OfflineStore.saveGroup(group);
+  var changed = false;
+  fresh.forEach(function(m){ if(!known[m.id]){ existing.push(m); known[m.id] = true; changed = true; } });
+  if(changed || isInitial){
+    existing.sort(function(a, b){ return new Date(a.created_at) - new Date(b.created_at); });
+    State.messagesByConv[convId] = existing;
+    renderGroupMessagesWrap(group, isInitial);
+    refreshGroupAttachments(group).catch(function(){});
+  }
+  if(changed || isInitial){
+    group.unreadCount = 0;
+    OfflineStore.saveGroup(group);
+  }
 }
 
 async function openGroupChatWindow(groupId){
@@ -2989,7 +3063,7 @@ async function openGroupChatWindow(groupId){
   qs('#groupTitleBtn').addEventListener('click', function(){ openGroupInfoModal(group); });
   await loadGroupMessages(group, true);
   await refreshGroupAttachments(group);
-  Poller.start('groupMessages', function(){ loadGroupMessages(group); }, 4000);
+  Poller.start('groupMessages', function(){ loadGroupMessages(group); }, 8000);
   renderConvListRows();
 }
 
@@ -3049,8 +3123,13 @@ async function refreshChatAttachments(otherUser){
   var convId = conversationId(State.user.id, otherUser.id);
   var res = await api('file_list', { with_id: otherUser.id });
   if(!res.ok) return;
+  var next = res.data.attachments || [];
   State.attachmentsByConv = State.attachmentsByConv || {};
-  State.attachmentsByConv[convId] = res.data.attachments || [];
+  State._attSig = State._attSig || {};
+  var sig = next.map(function(a){ return a.id + ':' + (a.upload_state || ''); }).join(',');
+  State.attachmentsByConv[convId] = next;
+  if(sig === State._attSig[convId]) return; // nothing changed — don't repaint
+  State._attSig[convId] = sig;
   renderMessagesWrap(otherUser, false, true);
 }
 async function uploadChatAttachment(otherUser, file){
@@ -3299,7 +3378,7 @@ async function syncRecentMessages(otherUser, isInitial){
   if(isInitial) State.hasMoreOlder[convId] = res.data.messages.length >= 50;
 
   if(changed || isInitial) renderMessagesWrap(otherUser, isInitial);
-  refreshChatAttachments(otherUser).catch(function(){});
+  if(changed || isInitial) refreshChatAttachments(otherUser).catch(function(){});
   if(changed) OfflineStore.saveConversation(convId, existing.filter(function(m){ return !m._pending; }));
 
   var hasUnreadIncoming = res.data.messages.some(function(m){ return m.recipient_id === State.user.id && !m.read_at; });
@@ -3316,7 +3395,8 @@ async function loadOlderMessages(otherUser){
   var aesKey = await KeyManager.aesKeyFor(otherUser);
   var older = res.data.messages; // api.php already returns these in ascending chronological order
   for(var i = 0; i < older.length; i++) await decorateMessage(older[i], aesKey, otherUser);
-  State.messagesByConv[convId] = canonicalMessages(older.concat(existing));
+  State.messagesByConv[convId] = canonicalMessages(older.concat(existing))
+    .sort(function(a, b){ return new Date(a.created_at) - new Date(b.created_at); });
   State.hasMoreOlder[convId] = res.data.messages.length >= 50;
   renderMessagesWrap(otherUser, false, true);
 }
@@ -4006,33 +4086,62 @@ function renderSettings(){
       Session.logout(true);
     });
   });
+  async function omImageBitmap(file){
+    // createImageBitmap decodes off the main thread, honours EXIF rotation and
+    // uses Android's platform decoder (so most HEIC/HEIF photos work too).
+    if(window.createImageBitmap){
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch(e){}
+      try { return await createImageBitmap(file); } catch(e){}
+    }
+    var url = URL.createObjectURL(file);
+    try {
+      return await new Promise(function(res, rej){
+        var img = new Image();
+        img.onload = function(){ res(img); };
+        img.onerror = function(){ rej(new Error('decode')); };
+        img.src = url;
+      });
+    } finally {
+      setTimeout(function(){ try { URL.revokeObjectURL(url); } catch(e){} }, 1500);
+    }
+  }
   function wireAvatarPicker(pickSel, inputSel, removeSel, profile){
     var pick = qs(pickSel), input = qs(inputSel), remove = qs(removeSel);
     if(pick && input) pick.addEventListener('click', function(){ input.click(); });
     if(input) input.addEventListener('change', async function(){
       var f = this.files && this.files[0]; this.value = ''; if(!f) return;
-      if(!/^image\//.test(f.type || '')){ Toast.err('Choose an image file.'); return; }
-      try{
-        var url = URL.createObjectURL(f), img = new Image();
-        await new Promise(function(res,rej){ img.onload=res; img.onerror=rej; img.src=url; });
-        var max = 512, scale = Math.min(1, max / Math.max(img.width, img.height));
+      if(!/^image\//i.test(f.type || '')){ Toast.err('Choose an image file.'); return; }
+      var bmp;
+      try { bmp = await omImageBitmap(f); }
+      catch(e){
+        Toast.err(/heic|heif/i.test(f.type || '')
+          ? 'This phone saved that photo as HEIC. Pick a JPEG/PNG, or use the Android app.'
+          : 'Could not read that image. Try a JPEG or PNG.');
+        return;
+      }
+      var dataUrl = '';
+      try {
+        var w = bmp.width || bmp.naturalWidth, h = bmp.height || bmp.naturalHeight;
+        var scale = Math.min(1, 512 / Math.max(w, h));
         var c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(img.width * scale));
-        c.height = Math.max(1, Math.round(img.height * scale));
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        var dataUrl = '';
+        c.width = Math.max(1, Math.round(w * scale));
+        c.height = Math.max(1, Math.round(h * scale));
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
         try { dataUrl = c.toDataURL('image/webp', 0.82); } catch(e){}
         if(!dataUrl || dataUrl.indexOf('data:image/') !== 0) dataUrl = c.toDataURL('image/jpeg', 0.85);
-        URL.revokeObjectURL(url);
-        Toast.info('Saving photo…');
-        var res = await api('avatar_upload', { data_url: dataUrl, profile: profile }, { timeout: 45000 });
-        if(!res.ok){ Toast.err(res.message || 'Could not save photo.'); return; }
-        var savedUrl = (res.data && res.data.avatar_url) || dataUrl;
-        if(profile === 'public') State.user.public_avatar_url = savedUrl;
-        else State.user.avatar_url = savedUrl;
-        localStorage.setItem('om_user', JSON.stringify(State.user));
-        Toast.ok('Profile photo updated.'); renderSettings();
-      }catch(e){ Toast.err('Could not read that image.'); }
+        if(bmp.close) bmp.close();
+      } catch(e){ Toast.err('Could not prepare that image.'); return; }
+      if(!dataUrl || dataUrl.indexOf('data:image/') !== 0){ Toast.err('Could not prepare that image.'); return; }
+      Toast.info('Saving photo…');
+      var res;
+      try { res = await api('avatar_upload', { data_url: dataUrl, profile: profile }, { timeout: 45000 }); }
+      catch(e){ Toast.err('Upload failed — check your connection and try again.'); return; }
+      if(!res || !res.ok){ Toast.err((res && res.message) || 'Could not save photo.'); return; }
+      var savedUrl = (res.data && res.data.avatar_url) || dataUrl;
+      if(profile === 'public') State.user.public_avatar_url = savedUrl;
+      else State.user.avatar_url = savedUrl;
+      localStorage.setItem('om_user', JSON.stringify(State.user));
+      Toast.ok('Profile photo updated.'); renderSettings();
     });
     if(remove) remove.addEventListener('click', async function(){
       var payload = profile === 'public' ? { public_avatar_url: '' } : { avatar_url: '' };
