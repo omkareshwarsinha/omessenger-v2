@@ -2705,6 +2705,7 @@ function openCreateGroupModal(){
     var btn = qs('#createGroupBtn'); btn.disabled = true; btn.textContent = 'Creating…';
     var group = await GroupEngine.createGroup(name, members, announceOnly);
     ModalUI.close();
+    if(!group) return;
     Toast.ok('"' + group.name + '" created.');
     Router.navigate('group/' + group.groupId);
   });
@@ -4876,13 +4877,19 @@ var GroupEngine = {
     // actually creates the group_members rows group_message_send checks.
     // Everything after this is just telling the (now real) members what
     // the group is called.
-    var res = await api('group_create', { member_ids: memberIds, announce_only: !!announceOnly });
+    var cleanName = (name || '').trim().slice(0, 60);
+    // The server needs the name (it used to reject every create because the
+    // client never sent it) and returns { group, group_id, added_members }.
+    var res = await api('group_create', { name: cleanName || 'Group', member_ids: memberIds, announce_only: !!announceOnly });
     if(!res.ok){ Toast.err(res.message || 'Could not create group.'); return null; }
-    var groupId = res.data.group_id;
-    var addedIds = res.data.added_members || [];
+    var g = (res.data && res.data.group) || {};
+    var groupId = g.groupId || g.id || (res.data && res.data.group_id);
+    if(!groupId){ Toast.err('Could not create group.'); return null; }
+    var addedIds = (res.data && res.data.added_members) || (g.members || []).filter(function(id){ return id !== State.user.id; });
+    var memberIdsFinal = (g.members && g.members.length) ? g.members : [State.user.id].concat(addedIds);
     var group = {
-      groupId: groupId, name: (name || '').trim().slice(0, 60) || 'Group',
-      members: addedIds.concat([State.user.id]), admins: [State.user.id], announceOnly: !!announceOnly,
+      groupId: groupId, name: g.name || cleanName || 'Group',
+      members: memberIdsFinal, admins: [State.user.id], announceOnly: !!announceOnly,
       createdBy: State.user.id, createdAt: Date.now(), updatedAt: Date.now(), lastPreview: '', unreadCount: 0
     };
     this.groups[groupId] = group;

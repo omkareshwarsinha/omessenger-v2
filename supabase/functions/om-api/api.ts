@@ -1177,22 +1177,41 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     // ---- groups ----
     if (A === 'group_create') {
       const user = await requireAuth(ctx);
-      const name = clean(p('name'));
+      const name = clean(p('name')).slice(0, 60);
       if (!name) return fail('Missing group name.', null, 200, ctx.rid);
+      const announceOnly = !!ctx.body.announce_only;
       const gid = newId();
       const [written] = await sb.strictInsert('groups', {
         id: gid, name, creator_id: user.id, created_by: user.id, status: 'active',
-        announce_only: !!ctx.body.announce_only, created_at: nowIso(),
+        announce_only: announceOnly, created_at: nowIso(),
       });
       if (!written) return fail('Could not create group.', null, 200, ctx.rid);
       await sb.insert('group_members', {
         id: newId(), group_id: gid, user_id: user.id,
         role: 'admin', status: 'active', joined_at: nowIso(),
       });
+      // Add the requested members, but ONLY people who already have an
+      // accepted follow with the creator. Before this, the client passed
+      // member_ids and the server silently ignored them, so every group
+      // ended up with just its creator — nobody else could ever read it.
+      const requested = Array.isArray(ctx.body.member_ids) ? ctx.body.member_ids : [];
+      const contacts = await contactIdsFor(user.id);
+      const seen = new Set<string>([user.id]);
+      const added: string[] = [];
+      for (const raw of requested.slice(0, 200)) {
+        const mid = clean(raw);
+        if (!mid || seen.has(mid) || !contacts.has(mid)) continue;
+        seen.add(mid);
+        const [okIns] = await sb.strictInsert('group_members', {
+          id: newId(), group_id: gid, user_id: mid,
+          role: 'member', status: 'active', joined_at: nowIso(),
+        });
+        if (okIns) added.push(mid);
+      }
       return ok({
-        group: {
-          groupId: gid, id: gid, name, announceOnly: !!ctx.body.announce_only, members: [user.id],
-        },
+        group: { groupId: gid, id: gid, name, announceOnly, members: [user.id].concat(added) },
+        group_id: gid,
+        added_members: added,
       }, 'Group created.', 200, ctx.rid);
     }
 
