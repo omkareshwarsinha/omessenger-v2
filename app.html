@@ -3055,7 +3055,19 @@ async function loadGroupMessages(group, isInitial){
     }
     try {
       var aesKey = await KeyManager.aesKeyFor(sender);
-      m._plaintext = aesKey ? await CryptoEngine.decrypt(m.ciphertext, aesKey, m) : null;
+      var plain = aesKey ? await CryptoEngine.decrypt(m.ciphertext, aesKey, m) : null;
+      // Legacy group_meta rows were stored with msg_type 'text' by the old
+      // backend. Apply them instead of rendering their JSON as a bubble.
+      if(plain && plain.charAt(0) === '{'){
+        var maybeMeta = null;
+        try { maybeMeta = JSON.parse(plain); } catch(e){}
+        if(maybeMeta && maybeMeta.__type === 'group_meta'){
+          try { await GroupEngine.applyMetaEvent(m, sender); } catch(e){}
+          m._plaintext = null;
+          return;
+        }
+      }
+      m._plaintext = plain;
     } catch(e){ m._plaintext = null; }
   }));
   // A group message is stored once per recipient envelope. Only the copy
@@ -5088,6 +5100,13 @@ var GroupEngine = {
     if(!aesKey) return;
     var plaintext;
     try { plaintext = await CryptoEngine.decrypt(row.ciphertext, aesKey, row); } catch(e){ return; }
+    // Legacy meta rows (stored as 'text' before the msg_type fix) must be
+    // applied as metadata, not shown as a raw JSON message.
+    if(plaintext && plaintext.charAt(0) === '{'){
+      var maybeMeta = null;
+      try { maybeMeta = JSON.parse(plaintext); } catch(e){}
+      if(maybeMeta && maybeMeta.__type === 'group_meta'){ await this.applyMetaEvent(row, sender); return; }
+    }
     row._plaintext = plaintext;
     var convId = 'group_' + groupId;
     var arr = State.messagesByConv[convId] || [];
