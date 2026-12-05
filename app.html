@@ -3022,7 +3022,7 @@ async function loadGroupMessages(group, isInitial){
   if(!isInitial && newest) params.since = new Date(newest - 1000).toISOString();
   var res = await api('group_message_list', params);
   if(!res.ok) return;
-  var incoming = (res.data.messages || []).filter(function(m){ return m.msg_type === 'group_text'; });
+  var incoming = (res.data.messages || []).filter(function(m){ return m.msg_type === 'group_text' || m.msg_type === 'text'; });
   var fresh = incoming.filter(function(m){ return !known[m.id] && m.sender_id !== State.user.id; });
   await Promise.all(fresh.map(async function(m){
     var sender = State.otherUserCache[m.sender_id];
@@ -3037,6 +3037,10 @@ async function loadGroupMessages(group, isInitial){
       m._plaintext = aesKey ? await CryptoEngine.decrypt(m.ciphertext, aesKey, m) : null;
     } catch(e){ m._plaintext = null; }
   }));
+  // A group message is stored once per recipient envelope. Only the copy
+  // encrypted for this user decrypts; drop the rest so they don't render as
+  // duplicate "encrypted message" bubbles.
+  fresh = fresh.filter(function(m){ return m._plaintext != null; });
   var changed = false;
   fresh.forEach(function(m){ if(!known[m.id]){ existing.push(m); known[m.id] = true; changed = true; } });
   if(changed || isInitial){
@@ -4885,7 +4889,7 @@ var GroupEngine = {
         var aesKey = await KeyManager.aesKeyFor(member);
         if(!aesKey) continue;
         var ciphertext = await CryptoEngine.encrypt(payload, aesKey, { conv: 'group_' + group.groupId });
-        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_meta' });
+        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_meta', notify: 'no' });
       } catch(e){ console.warn('[OM] group meta broadcast failed for', member.username, e); }
     }
   },
@@ -4954,7 +4958,7 @@ var GroupEngine = {
         var aesKey = await KeyManager.aesKeyFor(member);
         if(!aesKey) continue;
         var ciphertext = await CryptoEngine.encrypt(text, aesKey, { conv: 'group_' + group.groupId });
-        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_text' });
+        await api('group_message_send', { group_id: group.groupId, recipient_id: member.id, ciphertext: ciphertext, msg_type: 'group_text', notify: i === 0 ? 'yes' : 'no' });
       } catch(e){ console.warn('[OM] group send failed for', member.username, e); }
     }
     group.updatedAt = Date.now();
@@ -5030,9 +5034,9 @@ var GroupEngine = {
       State.otherUserCache[row.sender_id] = sender;
     }
     if(row.msg_type === 'group_meta'){ await this.applyMetaEvent(row, sender); return; }
-    if(row.msg_type !== 'group_text') return;
+    if(row.msg_type !== 'group_text' && row.msg_type !== 'text') return;
 
-    var groupId = (row.conversation_id || '').replace(/^group_/, '');
+    var groupId = row.group_id || (row.conversation_id || '').replace(/^group_/, '');
     var group = this.groups[groupId];
     if(!group) return; // meta for this group hasn't arrived yet — group_message_list backfills once it does
     var aesKey = await KeyManager.aesKeyFor(sender);

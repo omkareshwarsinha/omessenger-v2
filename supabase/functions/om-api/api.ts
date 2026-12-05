@@ -1260,7 +1260,24 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       return ok(null, 'Updated.', 200, ctx.rid);
     }
 
-    if (A === 'group_message_send' || A === 'group_message_list' || A === 'group_activity_poll') {
+    if (A === 'group_activity_poll') {
+      // Previously this fell through to group_message_list with no group_id,
+      // so every poll failed and group meta/text events never reached clients.
+      const user = await requireAuth(ctx);
+      const since = clean(p('since'));
+      const [, mems] = await sb.strictQuery('group_members',
+        'user_id=eq.' + enc(user.id) + '&status=eq.active&select=group_id');
+      const ids = (Array.isArray(mems) ? mems : []).map((m: any) => m.group_id).filter(Boolean);
+      if (!ids.length) return ok({ events: [], server_time: nowIso() }, '', 200, ctx.rid);
+      let aq = 'group_id=in.(' + ids.map(enc).join(',') + ')&select=*&order=created_at.asc&limit=200';
+      if (since) aq += '&created_at=gt.' + enc(since);
+      const r = await sb.query('group_messages', aq);
+      const events = Array.isArray(r.data) ? r.data : [];
+      const server_time = events.length ? events[events.length - 1].created_at : nowIso();
+      return ok({ events, server_time }, '', 200, ctx.rid);
+    }
+
+    if (A === 'group_message_send' || A === 'group_message_list') {
       const user = await requireAuth(ctx);
       const gid = clean(p('group_id'));
       const [, mem] = await sb.strictQuery('group_members',
@@ -1274,12 +1291,16 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
           return fail('Only admins can post in this group.', null, 200, ctx.rid);
         }
         const msgId = newId();
+        // 'group_text' vs 'group_meta' matters: the client ignores anything
+        // else, and meta events are how group name/membership is applied.
+        const mtype = clean(p('msg_type')) === 'group_meta' ? 'group_meta' : 'group_text';
         const [written, inserted] = await sb.strictInsert('group_messages', {
           id: msgId, group_id: gid, sender_id: user.id, ciphertext: text,
-          msg_type: 'text', created_at: nowIso(),
+          msg_type: mtype, created_at: nowIso(),
         });
         if (!written) return fail('Message failed to send.', null, 200, ctx.rid);
         try {
+          if (p('notify') === 'no') return ok({ message: inserted[0] }, '', 200, ctx.rid);
           const members = await sb.query('group_members', 'group_id=eq.' + enc(gid) + '&status=eq.active&select=user_id');
           const group = await sb.query('groups', 'id=eq.' + enc(gid) + '&select=name&limit=1');
           const title = (Array.isArray(group.data) && group.data[0] && group.data[0].name) || 'Group message';
