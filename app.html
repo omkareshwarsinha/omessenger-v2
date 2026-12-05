@@ -346,6 +346,9 @@ button,input,textarea{font-family:inherit}
 .follow-btn.fb-pending{background:var(--glass);color:var(--text-mute);border:1px solid var(--glass-border)}
 .follow-btn.fb-following{background:var(--input-bg);color:var(--text-dim);border:1px solid var(--input-border)}
 
+/* Voice-to-text removed: keep the composer clean and avoid microphone prompts. */
+#micChatBtn,#jarvisMicBtn{display:none!important}
+
 /* ---------------- Toasts ---------------- */
 .toast-wrap{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;width:min(92vw,380px);max-width:92vw;pointer-events:none}
 .toast{
@@ -367,11 +370,11 @@ button,input,textarea{font-family:inherit}
 .broadcast-banner button{background:rgba(255,255,255,.2);border:none;color:#fff;width:22px;height:22px;border-radius:50%;flex-shrink:0;cursor:pointer}
 
 /* ---------------- Modal ---------------- */
-.modal-backdrop{position:fixed;inset:0;background:rgba(5,7,16,.62);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);z-index:60;display:flex;align-items:center;justify-content:center;padding:20px}
-.modal{width:100%;max-width:420px;box-sizing:border-box;overflow-wrap:anywhere;background:var(--glass-strong);border:1px solid var(--glass-border);border-radius:22px;padding:24px;box-shadow:var(--shadow);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);max-height:85vh;overflow-y:auto}
+.modal-backdrop{position:fixed;inset:0;background:rgba(5,7,16,.62);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);z-index:60;display:flex;align-items:center;justify-content:center;padding:calc(10px + env(safe-area-inset-top,0px)) 10px calc(10px + env(safe-area-inset-bottom,0px))}
+.modal{width:min(92vw,420px);max-width:420px;box-sizing:border-box;overflow-wrap:anywhere;background:var(--glass-strong);border:1px solid var(--glass-border);border-radius:22px;padding:20px;box-shadow:var(--shadow);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
 .modal h3{font-size:17px;margin-bottom:14px;display:flex;align-items:center;gap:8px}
-.modal .modal-actions{display:flex;gap:10px;margin-top:18px}
-.modal .modal-actions .btn{flex:1}
+.modal .modal-actions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.modal .modal-actions .btn{flex:1 1 120px;min-width:0}
 .modal textarea,.modal input{width:100%;padding:10px 13px;border-radius:12px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--text);font-size:13.5px;outline:none;margin-bottom:10px}
 
 /* ---------------- Settings ---------------- */
@@ -905,6 +908,20 @@ window.OM_registerFcmToken = function(token){
   try { localStorage.setItem('om_pending_fcm_token', token); } catch(e){}
   if(State.token) api('set_fcm_token', { fcm_token: token, platform: 'android' }).catch(function(){});
 };
+/** Native file picker: the Android shell opens the system picker and returns
+    base64 bytes; the web app gets a normal File and uses the existing upload
+    pipeline untouched. */
+async function omNativePickFile(){
+  if(!OmBridge.available()) return null;
+  try{
+    var r = await OmBridge.call('pickFile', {}, 60000);
+    if(!r || !r.data) return null;
+    var bin = atob(String(r.data).replace(/-/g,'+').replace(/_/g,'/'));
+    var bytes = new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    return new File([bytes], r.name || 'file', { type: r.type || 'application/octet-stream' });
+  }catch(e){ return null; }
+}
 /** Register the native ntfy topic (Android shell) with the server so the
     Edge Function can publish data-only notifications for background delivery. */
 async function registerPushTopic(){
@@ -2656,7 +2673,15 @@ function renderGroupComposerBar(group){
   if(attach&&picker){
     omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attach.style.display='none'; else attach.disabled = false; });
     attach.disabled = true;
-    attach.addEventListener('click',function(){ if(!State.activeUpload) picker.click(); else Toast.info('Wait for the current upload to finish.'); });
+    attach.addEventListener('click',async function(){
+      if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
+      if(OmBridge.available()){
+        var f = await omNativePickFile();
+        if(f) await uploadGroupAttachment(group, f);
+        return;
+      }
+      picker.click();
+    });
     picker.addEventListener('change',async function(){
       var files = Array.prototype.slice.call(picker.files||[]); picker.value='';
       for(var i=0;i<files.length;i++){ await uploadGroupAttachment(group, files[i]); }
@@ -2878,7 +2903,10 @@ function omAttachmentCardHtml(a){
       '<span class="attachment-name" title="'+escapeHtml(a.original_name)+'">' + escapeHtml(a.original_name) + '</span>' +
       '<span class="attachment-meta">' + escapeHtml(who) + ' · ' + escapeHtml(kind.toUpperCase()) + ' · ' + omFmtBytes(a.byte_size) + (when ? ' · ' + escapeHtml(when) : '') + '</span>' +
     '</div>' +
-    '<span class="attachment-download">' + icon('download') + '</span>' +
+    '<span class="attachment-download">' +
+      '<button class="icon-btn sm" data-preview-id="' + escapeHtml(a.id) + '" title="Preview" aria-label="Preview">' + icon('discover') + '</button>' +
+      '<button class="icon-btn sm" data-download-id="' + escapeHtml(a.id) + '" title="Download" aria-label="Download">' + icon('download') + '</button>' +
+    '</span>' +
   '</div>';
 }
 function renderGroupAttachmentCards(group){
@@ -2916,7 +2944,12 @@ async function renderGroupMessagesWrap(group, scrollToBottom){
     return;
   }
   wrap.innerHTML = msgs.map(function(m){ return renderGroupBubble(m, State.otherUserCache[m.sender_id]); }).join('') + renderGroupAttachmentCards(group);
-  qsa('.attachment-card', wrap).forEach(function(card){ card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); }); });
+  qsa('.attachment-card', wrap).forEach(function(card){
+    card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); });
+    var pv=qs('[data-preview-id]',card), dl=qs('[data-download-id]',card);
+    if(pv) pv.addEventListener('click',function(e){ e.stopPropagation(); downloadChatAttachment(pv.dataset.previewId,false); });
+    if(dl) dl.addEventListener('click',function(e){ e.stopPropagation(); downloadChatAttachment(dl.dataset.downloadId,true); });
+  });
   if(scrollToBottom) wrap.scrollTop = wrap.scrollHeight;
 }
 
@@ -3046,7 +3079,7 @@ function previewAttachment(blob, name, mime){
   }
   setTimeout(function(){ URL.revokeObjectURL(url); }, 300000);
 }
-async function downloadChatAttachment(id){
+async function downloadChatAttachment(id, forceDownload){
   var label='file', rid = omNewRequestId();
   try{
     Toast.info('Preparing download…', 1200);
@@ -3088,7 +3121,7 @@ async function downloadChatAttachment(id){
       }
     }catch(e){ console.warn('[OM] attachment decrypt failed', e); Toast.err('Could not decrypt this file on this device.'); return; }
     var blob=new Blob([bytes],{type:mime});
-    if(/^image\//.test(mime) || /pdf/.test(mime)){ previewAttachment(blob, label, mime); return; }
+    if(!forceDownload && (/^image\//.test(mime) || /pdf/.test(mime))){ previewAttachment(blob, label, mime); return; }
     var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=label; a.click(); setTimeout(function(){URL.revokeObjectURL(url);},60000); Toast.ok('Download complete.');
   }catch(e){ Toast.err('Download failed or access was revoked. (Request ' + rid + ')'); }
 }
@@ -3124,7 +3157,15 @@ function wireChatWindowEvents(otherUser){
   if(attachBtn && picker){
     omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attachBtn.style.display='none'; else attachBtn.disabled = false; });
     attachBtn.disabled = true;
-    attachBtn.addEventListener('click',function(){ if(!State.activeUpload) picker.click(); else Toast.info('Wait for the current upload to finish.'); });
+    attachBtn.addEventListener('click',async function(){
+      if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
+      if(OmBridge.available()){
+        var f = await omNativePickFile();
+        if(f) await uploadChatAttachment(otherUser, f);
+        return;
+      }
+      picker.click();
+    });
     picker.addEventListener('change',async function(){
       var files = Array.prototype.slice.call(picker.files||[]); picker.value='';
       for(var i=0;i<files.length;i++){ await uploadChatAttachment(otherUser,files[i]); }
@@ -3318,7 +3359,12 @@ function renderMessagesWrap(otherUser, scrollToBottom, keepScrollTop){
   });
   html += renderAttachmentCards(otherUser);
   wrap.innerHTML = html || '<div class="empty-state">' + icon('chat') + '<h3>Say hello \uD83D\uDC4B</h3><p>Your messages are end-to-end encrypted.</p></div>';
-  qsa('.attachment-card', wrap).forEach(function(card){ card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); }); });
+  qsa('.attachment-card', wrap).forEach(function(card){
+    card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); });
+    var pv=qs('[data-preview-id]',card), dl=qs('[data-download-id]',card);
+    if(pv) pv.addEventListener('click',function(e){ e.stopPropagation(); downloadChatAttachment(pv.dataset.previewId,false); });
+    if(dl) dl.addEventListener('click',function(e){ e.stopPropagation(); downloadChatAttachment(dl.dataset.downloadId,true); });
+  });
 
   var loadOlderBtn = qs('#loadOlderBtn');
   if(loadOlderBtn) loadOlderBtn.addEventListener('click', function(){ loadOlderMessages(otherUser); });
