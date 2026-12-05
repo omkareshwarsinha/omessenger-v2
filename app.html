@@ -1097,9 +1097,12 @@ var NotificationEngine = {
         var res = await api('notification_poll', {});
         if(!res.ok || !res.data || !res.data.notifications || !res.data.notifications.length) return;
         var kinds = res.data.notifications.map(function(n){ return n.type; });
-        // Show a real notification on web and in the native shell.
+        // Post a system notification only while the page is hidden. In the
+        // native shell the foreground service owns the background case, so
+        // the WebView never double-notifies (and never buzzes while the user
+        // is actively reading a chat).
         res.data.notifications.forEach(function(n){
-          if(document.hidden || OmBridge.available()){
+          if(document.hidden){
             try{
               if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id });
               else if('Notification' in window && Notification.permission === 'granted') new Notification(n.title || 'OmessengeR', { body: n.body || 'New message', tag: n.tag || n.id });
@@ -1116,7 +1119,9 @@ var NotificationEngine = {
         }
         loadConversations().then(renderConvListRows).catch(function(){});
       } catch(e){}
-    }, 15000, true);
+    // Native: only poll while visible (the foreground service covers the
+    // background). Web: keep polling while hidden for browser notifications.
+    }, 15000, !OmBridge.available());
   },
   stop(){ Poller.stop('notifications'); this.started = false; }
 };
@@ -2739,8 +2744,7 @@ function renderGroupComposerBar(group){
     '<button class="round-btn send" id="groupSendBtn" disabled aria-label="Send message">' + icon('send') + '</button>';
   var attach=qs('#attachGroupBtn'), picker=qs('#groupFilePicker');
   if(attach&&picker){
-    omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attach.style.display='none'; else attach.disabled = false; });
-    attach.disabled = true;
+    omRefreshFileAccess(true);
     attach.addEventListener('click',function(){
       if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
       picker.click();
@@ -2778,14 +2782,74 @@ function omFmtBytes(n){
   return (n/1048576).toFixed(1) + ' MB';
 }
 function omGetFileSettings(force){
-  if(State.fileSettings && !force) return Promise.resolve(State.fileSettings);
+  var now = Date.now();
+  // Short cache only. Previously this cached forever, so an admin enabling
+  // file sharing after the app had already booted left the paperclip hidden
+  // until a full reload. Re-check on chat open / focus as well.
+  if(State.fileSettings && !force && State._fileSettingsAt && now - State._fileSettingsAt < 30000){
+    return Promise.resolve(State.fileSettings);
+  }
   return api('file_settings', {}).then(function(r){
     var s = (r.ok && r.data && r.data.settings) ? r.data.settings
       : { enabled:false, max_bytes:10485760, allowed_mime_types:[], server_upload_limit_bytes:0 };
     State.fileSettings = s;
+    State._fileSettingsAt = Date.now();
     return s;
+  }).catch(function(){
+    return State.fileSettings || { enabled:false, max_bytes:10485760, allowed_mime_types:[], server_upload_limit_bytes:0 };
   });
 }
+/** True only when the server says file sharing is on AND this account is
+    allowed. Admins are always allowed server-side; mirror that here so the
+    administrator who flips the switch sees the paperclip immediately. */
+function omFileAccessAllowed(){
+  var s = State.fileSettings;
+  if(!s || !s.enabled) return false;
+  if(State.user && State.user.role === 'admin') return true;
+  return !State.user || State.user.file_sharing_allowed !== false;
+}
+/** Show/hide every file attach control from one place, so a settings change
+    reaches the open chat without re-rendering the whole window. */
+function omApplyFileAccessUI(){
+  var allowed = omFileAccessAllowed();
+  ['#attachChatBtn', '#attachGroupBtn'].forEach(function(sel){
+    var b = qs(sel); if(!b) return;
+    b.style.display = allowed ? '' : 'none';
+    b.disabled = !allowed;
+    b.title = allowed ? 'Attach a file' : 'File sharing is disabled by the administrator';
+  });
+}
+/** Refresh the global switch (forced) and, at most once a minute, this
+    account's per-user permission. Then repaint the composer controls. */
+function omRefreshFileAccess(force){
+  var now = Date.now();
+  var settingsP = omGetFileSettings(force);
+  var meP = Promise.resolve();
+  if(force || !State._meAt || now - State._meAt > 60000){
+    meP = api('me', {}).then(function(r){
+      if(r.ok && r.data && r.data.user){
+        State.user = r.data.user;
+        State._meAt = Date.now();
+        try { localStorage.setItem('om_user', JSON.stringify(State.user)); } catch(e){}
+      }
+    }).catch(function(){});
+  }
+  return Promise.all([settingsP, meP]).then(function(){
+    omApplyFileAccessUI();
+    return State.fileSettings;
+  });
+}
+(function omWatchFileAccess(){
+  var last = 0;
+  function refresh(){
+    var now = Date.now();
+    if(now - last < 15000) return;
+    last = now;
+    if(qs('#chatInput') || qs('#groupInput')) omRefreshFileAccess(true);
+  }
+  window.addEventListener('focus', refresh);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) refresh(); });
+})();
 function omValidateFile(file, s){
   if(!file) return 'No file was selected.';
   var hard = Number(s.server_upload_limit_bytes) || Infinity;
@@ -3304,8 +3368,7 @@ function wireChatWindowEvents(otherUser){
   var sendBtn = qs('#chatSendBtn');
   var attachBtn = qs('#attachChatBtn'), picker = qs('#chatFilePicker');
   if(attachBtn && picker){
-    omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attachBtn.style.display='none'; else attachBtn.disabled = false; });
-    attachBtn.disabled = true;
+    omRefreshFileAccess(true);
     attachBtn.addEventListener('click',function(){
       if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
       picker.click();
@@ -4715,7 +4778,7 @@ async function renderAdminTabBody(){
   } else if(tab === 'files'){
     body.innerHTML = '<div class="settings-card" style="padding:16px;max-width:520px"><h3>File sharing</h3><p style="font-size:12px;color:var(--text-mute)">Disabled by default. The server enforces this setting.</p><label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input id="fileShareEnabled" type="checkbox"> Enable file sharing</label><label style="font-size:12px">Maximum size (MB)<input id="fileShareMax" class="input-glass" type="number" min=1 max=50 value=10 style="width:100%;margin:6px 0 12px"></label><label style="font-size:12px">Allowed MIME types, one per line<textarea id="fileShareMimes" class="input-glass" style="width:100%;min-height:90px;margin:6px 0 12px">image/jpeg\nimage/png\nimage/gif\nimage/webp\napplication/pdf\ntext/plain</textarea></label><button class="btn btn-primary" id="saveFileShare">Save file-sharing settings</button></div>';
     api('admin_file_settings',{}).then(function(r){ if(!r.ok) return; var x=r.data.settings; qs('#fileShareEnabled').checked=!!x.enabled; qs('#fileShareMax').value=Math.round(x.max_bytes/1048576); qs('#fileShareMimes').value=(x.allowed_mime_types||[]).join('\n'); });
-    qs('#saveFileShare').addEventListener('click', async function(){ var m=qs('#fileShareMimes').value.split(/\s+/).filter(Boolean); var r=await api('admin_file_settings',{enabled:qs('#fileShareEnabled').checked,max_bytes:Number(qs('#fileShareMax').value)*1048576,allowed_mime_types:m}); if(r.ok) Toast.ok('File-sharing settings saved.'); else Toast.err(r.message||'Could not save settings.'); });
+    qs('#saveFileShare').addEventListener('click', async function(){ var m=qs('#fileShareMimes').value.split(/\s+/).filter(Boolean); var r=await api('admin_file_settings',{enabled:qs('#fileShareEnabled').checked,max_bytes:Number(qs('#fileShareMax').value)*1048576,allowed_mime_types:m}); if(r.ok){ Toast.ok('File-sharing settings saved.'); if(qs('#adminUsersWrap')) loadAdminUsers(qs('#adminSearch')?qs('#adminSearch').value.trim():''); } else Toast.err(r.message||'Could not save settings.'); });
   } else if(tab === 'audit'){
     body.innerHTML = '<div id="auditWrap"></div>';
     var res = await api('admin_audit_log', {});
