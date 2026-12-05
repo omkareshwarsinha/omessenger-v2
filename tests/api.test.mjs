@@ -221,6 +221,11 @@ test('group creation, membership validation and admin permissions', async () => 
   assert.equal(outsider.body.ok, false);
   assert.match(outsider.body.message, /not a member/);
 
+  // Adding a member requires an accepted connection (same rule as messaging).
+  await call('follow_request', { target_id: b.user.id }, a.token);
+  const inc = await call('follow_list', { kind: 'incoming' }, b.token);
+  await call('follow_respond', { follow_id: inc.body.data.items[0].follow_id, decision: 'accept' }, b.token);
+
   const add = await call('group_add_member', { group_id: gid, target_id: b.user.id }, a.token);
   assert.equal(add.body.ok, true);
   const nonAdminAdd = await call('group_add_member', { group_id: gid, target_id: c.user.id }, b.token);
