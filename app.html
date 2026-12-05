@@ -331,6 +331,49 @@ button,input,textarea{font-family:inherit}
 .attachment-card{max-width:100%;box-sizing:border-box}
 @media (max-width:480px){.messages-wrap{padding-left:12px;padding-right:12px}.input-bar{gap:5px;padding-left:8px;padding-right:8px}.round-btn{width:40px;height:40px}.input-bar textarea{font-size:14px;padding-left:12px;padding-right:12px}}
 
+
+/* ==========================================================================
+   COMPOSER FIX (Android 9 + 16, all devices):
+   The old layout kept the fixed bottom tab bar AND safe-area padding under a
+   floating pill text box, so on phones the box visually "hovers" above the
+   bar and above the keyboard. On phones the composer is now a docked, flat,
+   full-width bar. While the keyboard is open (om-kbd-open on <html>, set by
+   ViewportFix) the tab bar is hidden, the pane is pinned to the bottom of
+   the *resized* window, safe-area padding is dropped and the last message
+   stays visible. Nothing is hidden behind the keyboard.
+   ========================================================================== */
+@media (max-width:1023px){
+  .input-bar{
+    gap:8px;margin:0;border-radius:0;border-top:1px solid var(--glass-border);
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));
+    background:var(--bg);
+    -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+    flex:0 0 auto;min-width:0;width:100%;box-sizing:border-box;z-index:42;
+  }
+  .input-bar textarea{
+    width:100%;min-width:0;max-width:100%;box-sizing:border-box;overflow-y:auto;overflow-wrap:anywhere;
+    border-radius:18px;box-shadow:none;background:var(--glass-soft);border:1px solid var(--input-border);
+    padding:10px 14px;font-size:15px;line-height:1.4;
+  }
+  .input-bar textarea:focus{border-color:var(--accent-2);box-shadow:0 0 0 2px rgba(124,111,240,.22)}
+  .round-btn{width:42px;height:42px}
+  /* Keyboard open on a phone */
+  html.om-kbd-open .nav-bottom{display:none!important}
+  html.om-kbd-open .main-area{padding-bottom:0!important}
+  html.om-kbd-open .content-pane{bottom:0!important}
+  html.om-kbd-open .input-bar{padding-bottom:8px!important}
+  html.om-kbd-open .messages-wrap{padding-bottom:10px!important}
+  html.om-kbd-open .jarvis-orb{display:none!important}
+}
+/* Chronological shared files sit INSIDE the message list, never pinned after
+   the newest message, so a file never hides a new message. */
+.attachment-card{max-width:100%;box-sizing:border-box;flex-shrink:0}
+@media (max-width:900px){
+  .attachment-card{margin:6px 4px;max-width:92%}
+  .attachment-card.mine{align-self:flex-end}
+  .attachment-card.theirs{align-self:flex-start}
+}
+
 /* ---------------- Buttons / form basics ---------------- */
 .btn{padding:10px 16px;border-radius:12px;border:none;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:transform .15s ease,opacity .2s}
 .btn-primary{background:var(--accent-grad);color:#fff;box-shadow:0 8px 20px rgba(108,99,255,.3)}
@@ -1087,43 +1130,63 @@ var RealtimeEngine = {
 /* First-party notification relay: the same queue the native APK service
    reads. On the web it is a lightweight "something happened" nudge that runs
    the exact same sync functions as the existing pollers. */
+function omSleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+
 var NotificationEngine = {
   started: false,
+  _loopActive: false,
+  /** REAL TIME: one self-driven long-poll loop against `notification_wait`.
+      The server holds the request open (max 20s) and answers the moment a
+      notification lands, so delivery is sub-second. No 15s polling, no
+      Firebase, no Realtime dependency. The server claims rows atomically, so
+      the native service and this loop can never double-notify. */
   start(){
     if(this.started || !State.token) return;
     this.started = true;
-    Poller.start('notifications', async function(){
-      try {
-        var res = await api('notification_poll', {});
-        if(!res.ok || !res.data || !res.data.notifications || !res.data.notifications.length) return;
-        var kinds = res.data.notifications.map(function(n){ return n.type; });
-        // Post a system notification only while the page is hidden. In the
-        // native shell the foreground service owns the background case, so
-        // the WebView never double-notifies (and never buzzes while the user
-        // is actively reading a chat).
-        res.data.notifications.forEach(function(n){
-          if(document.hidden){
-            try{
-              if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id });
-              else if('Notification' in window && Notification.permission === 'granted') new Notification(n.title || 'OmessengeR', { body: n.body || 'New message', tag: n.tag || n.id });
-            }catch(e){}
-          }
-        });
-        if(State.activeChatUserId && kinds.indexOf('message') !== -1){
-          var other = State.otherUserCache[State.activeChatUserId];
-          if(other) syncRecentMessages(other);
-        }
-        if(State.activeGroupId && kinds.indexOf('group_message') !== -1 && typeof GroupEngine !== 'undefined'){
-          var g = GroupEngine.groups && GroupEngine.groups[State.activeGroupId];
-          if(g) loadGroupMessages(g);
-        }
-        loadConversations().then(renderConvListRows).catch(function(){});
-      } catch(e){}
-    // Native: only poll while visible (the foreground service covers the
-    // background). Web: keep polling while hidden for browser notifications.
-    }, 15000, !OmBridge.available());
+    this._loop();
   },
-  stop(){ Poller.stop('notifications'); this.started = false; }
+  async _loop(){
+    if(this._loopActive) return;
+    this._loopActive = true;
+    while(this.started){
+      try {
+        // Native shell in the background: the Android foreground service owns
+        // the queue. Only consume while visible.
+        if(OmBridge.available() && document.hidden){ await omSleep(800); continue; }
+        var res = await api('notification_wait', { timeout_ms: 20000 });
+        if(!this.started) break;
+        if(!res.ok){ await omSleep(2000); continue; }
+        var list = (res.data && res.data.notifications) || [];
+        if(list.length) this.handle(list);
+      } catch(e){ await omSleep(2000); }
+    }
+    this._loopActive = false;
+  },
+  handle(res){
+    var kinds = res.map(function(n){ return n.type; });
+    // Post a system notification only while the page is hidden. In the
+    // native shell the foreground service owns the background case, so
+    // the WebView never double-notifies (and never buzzes while the user
+    // is actively reading a chat).
+    res.forEach(function(n){
+      if(document.hidden){
+        try{
+          if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id });
+          else if('Notification' in window && Notification.permission === 'granted') new Notification(n.title || 'OmessengeR', { body: n.body || 'New message', tag: n.tag || n.id });
+        }catch(e){}
+      }
+    });
+    if(State.activeChatUserId && kinds.indexOf('message') !== -1){
+      var other = State.otherUserCache[State.activeChatUserId];
+      if(other) syncRecentMessages(other);
+    }
+    if(State.activeGroupId && kinds.indexOf('group_message') !== -1 && typeof GroupEngine !== 'undefined'){
+      var g = GroupEngine.groups && GroupEngine.groups[State.activeGroupId];
+      if(g) loadGroupMessages(g);
+    }
+    loadConversations().then(renderConvListRows).catch(function(){});
+  },
+  stop(){ this.started = false; try { Poller.stop('notifications'); } catch(e){} }
 };
 
 /* Device Trust Bridge (Phase B): an app-generated identifier, created once
@@ -2371,14 +2434,11 @@ function enforceComposerLayout(){
   var wrap = pane.querySelector('#messagesWrap');
   if(!wrap || !input) return;
 
-  // Don't trust the CSS bottom:calc(64px + safe-area-inset-bottom)) formula
-  // to be pixel-perfect on every device — measure the real nav bar height
-  // and pin content-pane's bottom to it directly. If the CSS formula was
-  // ever even a few px off, this removes that as a possibility entirely.
-  var navBottom = qs('#navBottom');
-  if(navBottom && getComputedStyle(navBottom).display !== 'none' && getComputedStyle(pane).position === 'absolute'){
-    pane.style.bottom = navBottom.offsetHeight + 'px';
-  }
+  // Pin content-pane's bottom to the real nav height (0 when the nav is
+  // hidden, e.g. keyboard open). Same logic as ViewportFix.keepComposerClear.
+  try { if(typeof ViewportFix !== 'undefined') ViewportFix.keepComposerClear(); } catch(e){}
+  // Also make sure the last message isn't left hidden under the composer.
+  try { if(wrap && wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 240) wrap.scrollTop = wrap.scrollHeight; } catch(e){}
 
   var header = pane.querySelector('.chat-header');
   var bar = pane.querySelector('.input-bar');
@@ -3029,7 +3089,7 @@ function omAttachmentCardHtml(a){
   var kind = (a.mime_type || 'file').split('/')[1] || (a.mime_type || 'file');
   var mine = a.sender_id === State.user.id;
   var who = mine ? 'Sent by you' : (State.otherUserCache[a.sender_id] ? 'From ' + (NicknameStore.nameFor(State.otherUserCache[a.sender_id]) || State.otherUserCache[a.sender_id].username) : 'Received');
-  return '<div class="attachment-card' + (mine ? ' mine' : '') + '" role="button" tabindex="0" data-attachment-id="'+escapeHtml(a.id)+'" title="Open preview">' +
+  return '<div class="attachment-card' + (mine ? ' mine' : ' theirs') + '" role="button" tabindex="0" data-attachment-id="'+escapeHtml(a.id)+'" title="Open preview">' +
     '<div class="attachment-icon">' + (a.mime_type && a.mime_type.indexOf('image/') === 0 ? icon('sparkle') : icon('paperclip')) + '</div>' +
     '<div class="attachment-body">' +
       '<span class="attachment-name" title="'+escapeHtml(a.original_name)+'">' + escapeHtml(a.original_name) + '</span>' +
@@ -3071,11 +3131,17 @@ async function renderGroupMessagesWrap(group, scrollToBottom){
   if(!wrap) return;
   var convId = 'group_' + group.groupId;
   var msgs = State.messagesByConv[convId] || [];
-  if(msgs.length === 0){
+  var atts = (State.attachmentsByConv && State.attachmentsByConv[convId]) || [];
+  if(msgs.length === 0 && atts.length === 0){
     wrap.innerHTML = '<div class="empty-state">' + icon('users') + '<h3>' + escapeHtml(group.name) + '</h3><p>Say hello to the group \uD83D\uDC4B</p></div>';
     return;
   }
-  wrap.innerHTML = msgs.map(function(m){ return renderGroupBubble(m, State.otherUserCache[m.sender_id]); }).join('') + renderGroupAttachmentCards(group);
+  // Shared files are merged chronologically, not pinned after new messages.
+  wrap.innerHTML = omChatTimeline(msgs, atts).map(function(item){
+    return item.kind === 'attachment'
+      ? omAttachmentCardHtml(item.data)
+      : renderGroupBubble(item.data, State.otherUserCache[item.data.sender_id]);
+  }).join('');
   qsa('.attachment-card', wrap).forEach(function(card){
     card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); });
     var pv=qs('[data-preview-id]',card), dl=qs('[data-download-id]',card);
@@ -3339,6 +3405,22 @@ async function downloadChatAttachment(id, forceDownload){
   }catch(e){ Toast.err('Download failed or access was revoked. (Request ' + rid + ')'); }
 }
 
+
+/** Merge messages + shared files into one ascending timeline. */
+function omChatTimeline(msgs, attachments){
+  var out = [];
+  (msgs || []).forEach(function(m){ out.push({ kind:'message', t: String(m.created_at || ''), data: m }); });
+  (attachments || []).forEach(function(a){ out.push({ kind:'attachment', t: String(a.created_at || ''), data: a }); });
+  out.sort(function(a, b){
+    if(a.t < b.t) return -1;
+    if(a.t > b.t) return 1;
+    // A file shared at the same instant as a message sorts after it.
+    if(a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+    return 0;
+  });
+  return out;
+}
+
 function renderAttachmentCards(otherUser){
   var convId=conversationId(State.user.id,otherUser.id), rows=(State.attachmentsByConv&&State.attachmentsByConv[convId])||[];
   return rows.map(omAttachmentCardHtml).join('');
@@ -3526,13 +3608,20 @@ function renderMessagesWrap(otherUser, scrollToBottom, keepScrollTop){
   if(State.hasMoreOlder && State.hasMoreOlder[convId]){
     html += '<div style="text-align:center;margin-bottom:10px"><button class="btn btn-ghost btn-sm" id="loadOlderBtn">Load earlier messages</button></div>';
   }
+  // CHRONOLOGICAL TIMELINE: shared files are merged into the message list at
+  // their own timestamp. They are NOT pinned after the newest message (that
+  // pushed fresh messages off-screen and hid them under the composer).
   var lastDay = null;
-  msgs.forEach(function(m){
+  omChatTimeline(msgs, (State.attachmentsByConv && State.attachmentsByConv[convId]) || []).forEach(function(item){
+    if(item.kind === 'attachment'){
+      html += omAttachmentCardHtml(item.data);
+      return;
+    }
+    var m = item.data;
     var day = fmtDay(m.created_at);
     if(day !== lastDay){ html += '<div class="date-sep">' + day + '</div>'; lastDay = day; }
     html += renderBubble(m, byId, otherUser);
   });
-  html += renderAttachmentCards(otherUser);
   wrap.innerHTML = html || '<div class="empty-state">' + icon('chat') + '<h3>Say hello \uD83D\uDC4B</h3><p>Your messages are end-to-end encrypted.</p></div>';
   qsa('.attachment-card', wrap).forEach(function(card){
     card.addEventListener('click',function(){ downloadChatAttachment(card.dataset.attachmentId); });
@@ -5347,10 +5436,13 @@ window.OM_applyExternalIntent = function(payload){
     the page to scroll the focused chat input into view once the keyboard
     animation settles, since some WebViews resize late. */
 var ViewportFix = {
+  kbdOpen: false,
   init(){
+    var self = this;
     var setVh = function(){
       var h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
       document.documentElement.style.setProperty('--app-vh', h + 'px');
+      self.keepComposerClear();
     };
     setVh();
     if(window.visualViewport){
@@ -5359,13 +5451,74 @@ var ViewportFix = {
     } else {
       window.addEventListener('resize', setVh);
     }
+    window.addEventListener('resize', function(){
+      setVh();
+      // Android 9 (adjustResize) and Android 16 (edge-to-edge + resize) resize
+      // the window differently; re-measure after the keyboard animation.
+      setTimeout(setVh, 120);
+      setTimeout(setVh, 260);
+      setTimeout(setVh, 420);
+    });
+
     document.addEventListener('focusin', function(e){
-      if(e.target && (e.target.id === 'chatInput' || e.target.id === 'jarvisInput')){
-        setTimeout(function(){ e.target.scrollIntoView({ block: 'end', behavior: 'smooth' }); }, 250);
+      var t = e.target;
+      if(!t) return;
+      var tag = (t.tagName || '').toUpperCase();
+      var type = (t.type || '').toLowerCase();
+      var isText = tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(checkbox|radio|button|file|range|submit|reset|hidden)$/.test(type));
+      if(isText) self.setKeyboardOpen(true);
+      if(t.id === 'chatInput' || t.id === 'groupInput' || t.id === 'jarvisInput'){
+        setTimeout(function(){ t.scrollIntoView({ block: 'end', behavior: 'smooth' }); }, 250);
       }
     });
+    document.addEventListener('focusout', function(){
+      setTimeout(function(){
+        var a = document.activeElement, tag = a ? (a.tagName || '').toUpperCase() : '', type = a ? (a.type||'').toLowerCase() : '';
+        var stillText = tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(checkbox|radio|button|file|range|submit|reset|hidden)$/.test(type));
+        if(!stillText) self.setKeyboardOpen(false);
+      }, 150);
+    });
+    // Some WebViews (Android 9 in particular) only change visualViewport.
+    if(window.visualViewport){
+      var vv = window.visualViewport;
+      vv.addEventListener('resize', function(){
+        // A big shrink with a text field focused means the keyboard is up.
+        var active = document.activeElement, tag = active ? (active.tagName||'').toUpperCase() : '';
+        var typing = tag === 'TEXTAREA' || tag === 'INPUT';
+        if(typing && vv.height < (window.innerHeight - 80)) self.setKeyboardOpen(true);
+        else if(!typing) self.setKeyboardOpen(false);
+      });
+    }
+  },
+  setKeyboardOpen(open){
+    open = !!open;
+    if(this.kbdOpen === open) { if(open) this.keepComposerClear(); return; }
+    this.kbdOpen = open;
+    document.documentElement.classList.toggle('om-kbd-open', open);
+    // Re-run measurement once layout has settled with the new bottom bar state.
+    var self = this;
+    requestAnimationFrame(function(){
+      var h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+      document.documentElement.style.setProperty('--app-vh', h + 'px');
+      try { enforceComposerLayout(); } catch(e) {}
+      self.keepComposerClear();
+    });
+    setTimeout(function(){ try { enforceComposerLayout(); } catch(e) {} }, 220);
+  },
+  /** Pin content-pane bottom to the *visible* nav height, 0 when hidden. */
+  keepComposerClear(){
+    try {
+      var pane = qs('#contentPane .content-pane') || qs('.content-pane');
+      if(!pane || getComputedStyle(pane).position !== 'absolute') return;
+      var nav = qs('#navBottom');
+      // offsetHeight already includes the nav's own safe-area padding.
+      var navH = (nav && getComputedStyle(nav).display !== 'none' && nav.offsetHeight) || 0;
+      pane.style.bottom = navH + 'px';
+      if(this.kbdOpen) pane.style.bottom = '0px';
+    } catch(e){}
   }
 };
+window.OM_keepComposerClear = function(){ ViewportFix.keepComposerClear(); };
 ViewportFix.init();
 
 /* Optional local app lock. PIN is stored only as a SHA-256 digest in

@@ -239,6 +239,28 @@ async function allow(ctx: ApiContext, key: string, limit: number, windowSeconds:
   return rateLimit(key, limit, windowSeconds);
 }
 
+
+/** Claim and return every undelivered notification for a user. The UPDATE
+ *  re-checks `delivered_at=is.null`, so a concurrent consumer cannot
+ *  double-deliver the same row. */
+async function drainNotifications(userId: string): Promise<any[]> {
+  const r = await sb.query('om_notifications',
+    'recipient_id=eq.' + enc(userId) + '&delivered_at=is.null&select=id,actor_id,type,title,body,url,tag,created_at&order=created_at.asc&limit=30');
+  const rows = Array.isArray(r.data) ? r.data : [];
+  if (!rows.length) return [];
+  // ATOMIC CLAIM: the UPDATE re-checks `delivered_at=is.null`, and
+  // PostgREST returns only the rows it actually updated. Two consumers
+  // polling at the same instant cannot both receive the same notification.
+  const upd = await sb.update('om_notifications',
+    'recipient_id=eq.' + enc(userId) + '&delivered_at=is.null&id=in.(' + rows.map((x: any) => enc(x.id)).join(',') + ')',
+    { delivered_at: nowIso() });
+  if (upd.status >= 400) return [];
+  const claimed = Array.isArray(upd.data) ? upd.data : [];
+  return claimed.map((x: any) => ({
+    id: x.id, actor_id: x.actor_id, type: x.type, title: x.title, body: x.body,
+    url: x.url, tag: x.tag, created_at: x.created_at,
+  }));
+}
 /** Write a first-party notification for the first-party Android/web relay. */
 async function createNotification(
   recipientId: string,
@@ -434,15 +456,28 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     // ---- first-party notification relay ----
     if (A === 'notification_poll') {
       const user = await requireAuth(ctx);
-      const r = await sb.query('om_notifications',
-        'recipient_id=eq.' + enc(user.id) + '&delivered_at=is.null&select=id,actor_id,type,title,body,url,tag,created_at&order=created_at.asc&limit=30');
-      const rows = Array.isArray(r.data) ? r.data : [];
-      if (rows.length) {
-        await sb.update('om_notifications',
-          'recipient_id=eq.' + enc(user.id) + '&delivered_at=is.null&id=in.(' + rows.map((x: any) => enc(x.id)).join(',') + ')',
-          { delivered_at: nowIso() });
+      return ok({ notifications: await drainNotifications(user.id) }, '', 200, ctx.rid);
+    }
+    /**
+     * REAL-TIME long-poll. Returns immediately if something is pending;
+     * otherwise holds the request open (server-side, 1s checks) for up to
+     * `timeout_ms` (max 25s) and returns as soon as a notification lands.
+     * Sub-second delivery with ONE request at a time per client — no webhook,
+     * no Firebase, no Realtime dependency. Rows are still marked delivered
+     * atomically (delivered_at is.null filter), so only one consumer wins.
+     */
+    if (A === 'notification_wait') {
+      const user = await requireAuth(ctx);
+      const timeoutMs = Math.min(25000, Math.max(1000, Number(p('timeout_ms')) || 20000));
+      const started = Date.now();
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        const rows = await drainNotifications(user.id);
+        if (rows.length) return ok({ notifications: rows }, '', 200, ctx.rid);
+        if (Date.now() - started >= timeoutMs) return ok({ notifications: [] }, '', 200, ctx.rid);
+        await sleep(800);
       }
-      return ok({ notifications: rows }, '', 200, ctx.rid);
     }
     if (A === 'notification_ack') {
       const user = await requireAuth(ctx);
