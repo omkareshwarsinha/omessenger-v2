@@ -36,7 +36,8 @@
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
 <!-- Official Supabase client, for real (websocket push) message/call delivery instead of
      polling-only. Inert until SUPABASE_REALTIME.anonKey below is filled in — if this script
      fails to load (offline, host blocked, whatever) window.supabase is just undefined and
@@ -1824,7 +1825,8 @@ var KeyManager = {
 var Session = {
   async init(){
     if(!State.token || !State.user){ this.goToLogin(); return false; }
-    var res = await api('refresh', {});
+    // Boot must not hang for 20s on a bad connection; fail fast to the retry card.
+    var res = await api('refresh', {}, { timeout: 8000 });
     if(res.networkError){
       // A broken/unreachable server must NEVER be treated as "log the user
       // out and redirect" — that is exactly what causes an index.html <->
@@ -5354,6 +5356,24 @@ window.addEventListener('unhandledrejection', function(e){
   }catch(err){}
 });
 document.addEventListener('DOMContentLoaded', main);
+/* If the boot card is still on screen after 12s, something upstream is
+   hanging (slow/blocked network, a stalled session refresh). Show a way
+   out instead of a page that looks permanently frozen. main() overwrites
+   #app as soon as it succeeds, so this is safe if it is just slow. */
+setTimeout(function(){
+  try{
+    if(!document.querySelector('.om-boot')) return;
+    var app = qs('#app');
+    if(!app) return;
+    app.innerHTML =
+      '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center">' +
+      '<div class="glass-strong" style="max-width:380px;padding:28px;border-radius:22px">' +
+        '<h2 style="margin-bottom:8px">Still connecting\u2026</h2>' +
+        '<p style="color:var(--text-mute);font-size:13.5px;margin-bottom:18px">This is taking longer than usual. Check your connection, then retry.</p>' +
+        '<button class="btn btn-primary" style="width:100%" onclick="location.reload()">Retry</button>' +
+      '</div></div>';
+  }catch(e){}
+}, 12000);
 /* JS_PLACEHOLDER */
 </script>
 </body>
