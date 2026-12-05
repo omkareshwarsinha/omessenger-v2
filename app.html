@@ -1171,7 +1171,7 @@ var NotificationEngine = {
     res.forEach(function(n){
       if(document.hidden){
         try{
-          if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id });
+          if(OmBridge.available()) OmBridge.call('notify', { title: n.title || 'OmessengeR', body: n.body || 'New message', tag: n.tag || n.id, url: n.url || 'app.html#/chats' });
           else if('Notification' in window && Notification.permission === 'granted') new Notification(n.title || 'OmessengeR', { body: n.body || 'New message', tag: n.tag || n.id });
         }catch(e){}
       }
