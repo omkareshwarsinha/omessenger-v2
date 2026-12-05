@@ -1059,11 +1059,17 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
     // ---- admin ----
     if (A === 'admin_file_settings') {
       const admin = await requireAdmin(ctx);
+      // The admin Files tab uses this action with an empty body to READ the
+      // current settings. Treat that as a pure read: no update, no audit row,
+      // no `updated_at` churn. Only a real patch is written.
       const patch: any = { updated_by: admin.id, updated_at: nowIso() };
       if (ctx.body.enabled !== undefined) patch.enabled = !!ctx.body.enabled;
       if (Number(p('max_bytes')) > 0) patch.max_bytes = Math.min(UPLOAD_HARD_CAP, Number(p('max_bytes')));
       if (Array.isArray(ctx.body.allowed_mime_types)) {
         patch.allowed_mime_types = [...new Set(ctx.body.allowed_mime_types.filter((x: any) => typeof x === 'string'))];
+      }
+      if (Object.keys(patch).length === 2) {
+        return ok({ settings: await fileSettings() }, '', 200, ctx.rid);
       }
       const [, existing] = await sb.strictQuery('om_file_settings', 'id=eq.1&select=id&limit=1');
       const written = existing.length
