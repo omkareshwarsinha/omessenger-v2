@@ -213,7 +213,9 @@ button,input,textarea{font-family:inherit}
   width:46px;height:46px;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;
   font-weight:700;font-size:15px;color:#fff;background:var(--accent-grad);position:relative;
   box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--glass-border);
+  overflow:hidden;
 }
+.avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
 .avatar.small{width:34px;height:34px;font-size:12.5px}
 .avatar .dot{position:absolute;bottom:0;right:0;width:11px;height:11px;border-radius:50%;background:var(--success);border:2px solid var(--bg)}
 .row-lock{width:11px;height:11px;color:var(--text-mute);flex-shrink:0;vertical-align:-1px;margin-right:3px}
@@ -346,9 +348,6 @@ button,input,textarea{font-family:inherit}
 .follow-btn.fb-pending{background:var(--glass);color:var(--text-mute);border:1px solid var(--glass-border)}
 .follow-btn.fb-following{background:var(--input-bg);color:var(--text-dim);border:1px solid var(--input-border)}
 
-/* Voice-to-text removed: keep the composer clean and avoid microphone prompts. */
-#micChatBtn,#jarvisMicBtn{display:none!important}
-
 /* ---------------- Toasts ---------------- */
 .toast-wrap{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;width:min(92vw,380px);max-width:92vw;pointer-events:none}
 .toast{
@@ -370,8 +369,8 @@ button,input,textarea{font-family:inherit}
 .broadcast-banner button{background:rgba(255,255,255,.2);border:none;color:#fff;width:22px;height:22px;border-radius:50%;flex-shrink:0;cursor:pointer}
 
 /* ---------------- Modal ---------------- */
-.modal-backdrop{position:fixed;inset:0;background:rgba(5,7,16,.62);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);z-index:60;display:flex;align-items:center;justify-content:center;padding:calc(10px + env(safe-area-inset-top,0px)) 10px calc(10px + env(safe-area-inset-bottom,0px))}
-.modal{width:min(92vw,420px);max-width:420px;box-sizing:border-box;overflow-wrap:anywhere;background:var(--glass-strong);border:1px solid var(--glass-border);border-radius:22px;padding:20px;box-shadow:var(--shadow);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);max-height:calc(100dvh - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.modal-backdrop{position:fixed;inset:0;background:rgba(5,7,16,.62);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:calc(12px + env(safe-area-inset-top,0px)) 12px calc(12px + env(safe-area-inset-bottom,0px));overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.modal{width:min(100%,460px);max-width:460px;box-sizing:border-box;overflow-wrap:anywhere;background:var(--glass-strong);border:1px solid var(--glass-border);border-radius:22px;padding:20px;box-shadow:var(--shadow);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);margin:auto;max-height:none;overflow:visible}
 .modal h3{font-size:17px;margin-bottom:14px;display:flex;align-items:center;gap:8px}
 .modal .modal-actions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 .modal .modal-actions .btn{flex:1 1 120px;min-width:0}
@@ -679,7 +678,7 @@ button.theme-opt{cursor:pointer;min-height:44px}
   .bubble{font-size:14.5px;line-height:1.45;overflow-wrap:anywhere}
   .input-bar{gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}
   .input-bar textarea{font-size:16px}
-  .modal{max-height:calc(100dvh - 24px);max-height:calc(var(--app-vh,100dvh) - 24px);padding:18px;border-radius:18px;width:calc(100vw - 20px)}
+  .modal{padding:18px;border-radius:18px;width:100%;max-width:460px;max-height:none}
   .tab-strip{overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch;scrollbar-width:none}
   .tab-strip::-webkit-scrollbar{display:none}
   .row{gap:10px;padding:12px}
@@ -776,6 +775,22 @@ function initials(name){
   if(parts.length > 1) s += parts[parts.length-1][0];
   s = s.replace(/[^A-Za-z0-9\u00C0-\uFFFF]/g, ''); // C3: never emit markup characters
   return (s || '?').toUpperCase();
+}
+/* One avatar renderer for the whole app: real profile photo when one exists,
+   initials otherwise. Keeps every list/header/profile consistent. */
+function avatarHtml(u, opts){
+  opts = opts || {};
+  var name = opts.name || (u && (u.display_name || u.username)) || '';
+  var url = (u && u.avatar_url) || '';
+  var cls = 'avatar' + (opts.small ? ' small' : '') + (opts.group ? ' group-avatar' : '') + (opts.cls ? ' ' + opts.cls : '');
+  var style = opts.style ? ' style="' + opts.style + '"' : '';
+  var idAttr = opts.id ? ' id="' + escapeHtml(opts.id) + '"' : '';
+  var inner;
+  if(opts.group) inner = icon('users');
+  else if(url) inner = '<img src="' + escapeHtml(url) + '" alt="" loading="lazy" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block">';
+  else inner = escapeHtml(initials(name));
+  var dot = opts.online ? '<span class="dot"></span>' : '';
+  return '<div class="' + cls + '"' + idAttr + style + '>' + dot + inner + '</div>';
 }
 function debounce(fn, ms){
   var t;
@@ -908,20 +923,6 @@ window.OM_registerFcmToken = function(token){
   try { localStorage.setItem('om_pending_fcm_token', token); } catch(e){}
   if(State.token) api('set_fcm_token', { fcm_token: token, platform: 'android' }).catch(function(){});
 };
-/** Native file picker: the Android shell opens the system picker and returns
-    base64 bytes; the web app gets a normal File and uses the existing upload
-    pipeline untouched. */
-async function omNativePickFile(){
-  if(!OmBridge.available()) return null;
-  try{
-    var r = await OmBridge.call('pickFile', {}, 60000);
-    if(!r || !r.data) return null;
-    var bin = atob(String(r.data).replace(/-/g,'+').replace(/_/g,'/'));
-    var bytes = new Uint8Array(bin.length);
-    for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-    return new File([bytes], r.name || 'file', { type: r.type || 'application/octet-stream' });
-  }catch(e){ return null; }
-}
 /** Register the native ntfy topic (Android shell) with the server so the
     Edge Function can publish data-only notifications for background delivery. */
 async function registerPushTopic(){
@@ -2192,7 +2193,7 @@ async function renderChatsListShell(){
     wrap.innerHTML = hits.length
       ? hits.map(function(h){
           return '<div class="row" data-search-user="' + escapeHtml(h.u.id) + '" role="button" tabindex="0">' +
-            '<div class="avatar">' + initials(NicknameStore.nameFor(h.u)) + '</div>' +
+            avatarHtml(h.u, { name: NicknameStore.nameFor(h.u) }) +
             '<div class="row-body"><div class="row-top"><span class="row-name">' + escapeHtml(NicknameStore.nameFor(h.u)) + '</span>' +
             '<span class="row-time">' + fmtListTime(h.m.created_at) + '</span></div>' +
             '<div class="row-top"><span class="row-sub">' + escapeHtml(h.text.slice(0,90)) + '</span></div></div></div>';
@@ -2242,7 +2243,7 @@ async function renderConvListRows(){
     var shownName = NicknameStore.nameFor(c.user);
     var ts = c.last_message ? new Date(c.last_message.created_at).getTime() : 0;
     return { ts: ts, html: '<div class="row' + activeCls + '" data-chat-user="' + c.user.id + '" role="button" tabindex="0">' +
-      '<div class="avatar">' + (online ? '<span class="dot"></span>' : '') + initials(shownName) + '</div>' +
+      avatarHtml(c.user, { name: shownName, online: online }) +
       '<div class="row-body">' +
         '<div class="row-top"><span class="row-name">' + escapeHtml(shownName) +
           (c.user.role === 'admin' ? '<span class="role-pill">Admin</span>' : '') + '</span>' +
@@ -2430,8 +2431,7 @@ async function openProfileModal(userId){
   var isContact = !!(State.conversations || []).some(function(c){ return c.user && c.user.id === u.id; });
   ModalUI.open(
     '<div style="text-align:center">' +
-      '<div class="avatar" style="width:88px;height:88px;font-size:30px;margin:0 auto 10px">' +
-        (u.avatar_url ? '<img src="' + escapeHtml(u.avatar_url) + '" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">' : initials(name)) + '</div>' +
+      avatarHtml(u, { style: 'width:88px;height:88px;font-size:30px;margin:0 auto 10px', name: name }) +
       '<h2 style="margin:0">' + escapeHtml(name) + '</h2>' +
       '<p class="si-sub">@' + escapeHtml(u.username || '') + (u.role === 'admin' ? ' · Admin' : '') + '</p>' +
     '</div>' +
@@ -2480,7 +2480,7 @@ function chatWindowSkeleton(otherUser){
   var shownName = NicknameStore.nameFor(otherUser);
   return '<div class="chat-header">' +
       '<button class="icon-btn back-btn" id="chatBackBtn" aria-label="Back">' + icon('back') + '</button>' +
-      '<div class="avatar small" id="chatAvatarBtn" style="cursor:pointer">' + initials(shownName) + '</div>' +
+      avatarHtml(otherUser, { small: true, id: 'chatAvatarBtn', style: 'cursor:pointer', name: shownName }) +
       '<div class="chat-title" id="chatTitleBtn" title="Tap to open profile"><div class="name"><span id="chatNameText">' + escapeHtml(shownName) + '</span>' +
         (otherUser.role === 'admin' ? '<span class="role-pill">Admin</span>' : '') + icon('edit', 'nickname-pencil') + '</div>' +
         '<div class="status" id="chatStatus">' + (online ? 'online' : 'offline') + '</div></div>' +
@@ -2493,8 +2493,7 @@ function chatWindowSkeleton(otherUser){
     '<div id="replyPreviewSlot"></div>' +
     '<div class="input-bar">' +
       '<button class="round-btn ghost" id="attachChatBtn" title="Attach a file" aria-label="Attach a file">' + icon('paperclip') + '</button>' +
-      '<input id="chatFilePicker" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain" hidden>' +
-      '<button class="round-btn ghost" id="micChatBtn" title="Voice to text" aria-label="Voice to text">' + icon('mic') + '</button>' +
+      '<input id="chatFilePicker" type="file" multiple accept="*/*" hidden>' +
       '<textarea id="chatInput" rows="1" placeholder="Message ' + escapeHtml(otherUser.display_name || otherUser.username) + '..."></textarea>' +
       '<button class="round-btn send" id="chatSendBtn" style="display:none" aria-label="Send message">' + icon('send') + '</button>' +
     '</div>';
@@ -2507,9 +2506,7 @@ function autoGrow(el){
 /** Mic shows while the composer is empty; typing (or a voice transcript landing in the box) swaps it for send — same WhatsApp-style morph as the JARVIS drawer, one control at a time instead of a permanently-disabled send button sitting next to an always-on mic. */
 function toggleComposerMicSend(value, sendBtn){
   var hasText = !!value.trim();
-  var micBtn = qs('#micChatBtn');
   if(sendBtn){ sendBtn.style.display = hasText ? '' : 'none'; sendBtn.disabled = !hasText; }
-  if(micBtn) micBtn.style.display = hasText ? 'none' : '';
 }
 
 function openNicknameEditor(otherUser){
@@ -2612,7 +2609,7 @@ function openCreateGroupModal(){
   var rows = candidates.map(function(u){
     var name = NicknameStore.nameFor(u);
     return '<label class="settings-item" style="cursor:pointer;padding:10px 4px">' +
-      '<div style="display:flex;align-items:center;gap:10px"><div class="avatar small">' + initials(name) + '</div><span>' + escapeHtml(name) + '</span></div>' +
+      '<div style="display:flex;align-items:center;gap:10px">' + avatarHtml(u, { small: true, name: name }) + '<span>' + escapeHtml(name) + '</span></div>' +
       '<input type="checkbox" class="group-member-check" value="' + u.id + '">' +
     '</label>';
   }).join('');
@@ -2666,20 +2663,15 @@ function renderGroupComposerBar(group){
     return;
   }
   bar.innerHTML = '<button class="round-btn ghost" id="attachGroupBtn" title="Attach a file" aria-label="Attach a file">' + icon('paperclip') + '</button>' +
-    '<input id="groupFilePicker" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain" hidden>' +
+    '<input id="groupFilePicker" type="file" multiple accept="*/*" hidden>' +
     '<textarea id="groupInput" rows="1" placeholder="Message ' + escapeHtml(group.name) + '..."></textarea>' +
     '<button class="round-btn send" id="groupSendBtn" disabled aria-label="Send message">' + icon('send') + '</button>';
   var attach=qs('#attachGroupBtn'), picker=qs('#groupFilePicker');
   if(attach&&picker){
     omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attach.style.display='none'; else attach.disabled = false; });
     attach.disabled = true;
-    attach.addEventListener('click',async function(){
+    attach.addEventListener('click',function(){
       if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
-      if(OmBridge.available()){
-        var f = await omNativePickFile();
-        if(f) await uploadGroupAttachment(group, f);
-        return;
-      }
       picker.click();
     });
     picker.addEventListener('change',async function(){
@@ -3009,7 +3001,7 @@ function openGroupInfoModal(group){
     var name = isMe ? 'You' : (u ? NicknameStore.nameFor(u) : 'Unknown member');
     var isGroupAdmin = group.admins.indexOf(id) !== -1;
     return '<div class="settings-item" style="padding:8px 4px">' +
-      '<div style="display:flex;align-items:center;gap:10px"><div class="avatar small">' + initials(name) + '</div><span>' + escapeHtml(name) + (isGroupAdmin ? '<span class="role-pill">Admin</span>' : '') + '</span></div>' +
+      '<div style="display:flex;align-items:center;gap:10px">' + avatarHtml(u || { display_name: name }, { small: true, name: name }) + '<span>' + escapeHtml(name) + (isGroupAdmin ? '<span class="role-pill">Admin</span>' : '') + '</span></div>' +
       (isAdmin && !isMe ? '<button class="icon-btn" data-remove-member="' + id + '" title="Remove" aria-label="Remove member">' + icon('x') + '</button>' : '') +
     '</div>';
   }).join('');
@@ -3064,18 +3056,56 @@ async function refreshChatAttachments(otherUser){
 async function uploadChatAttachment(otherUser, file){
   await omUploadFile(file, { recipient_id: otherUser.id }, 'File: ' + file.name, function(){ return refreshChatAttachments(otherUser); });
 }
+function omBase64FromBytes(bytes){
+  var out = '', chunk = 0x8000;
+  for(var i = 0; i < bytes.length; i += chunk){
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+/** Save a decrypted blob. The Android shell writes it to Downloads/OmessengeR
+    through MediaStore; browsers keep the normal download behaviour. */
+async function omSaveBlob(blob, name){
+  var safe = String(name || 'file').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 140) || 'file';
+  if(OmBridge.available()){
+    if(blob.size > 16 * 1024 * 1024){
+      Toast.err('This file is too large to save inside the app (16 MB limit).');
+      return false;
+    }
+    try{
+      var bytes = new Uint8Array(await blob.arrayBuffer());
+      var saved = await OmBridge.call('saveFile', {
+        name: safe, type: blob.type || 'application/octet-stream',
+        data: omBase64FromBytes(bytes)
+      }, 120000);
+      if(saved){ Toast.ok('Saved to Downloads/OmessengeR.'); return true; }
+    }catch(e){ console.warn('[OM] native save failed', e); }
+  }
+  var url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = safe; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 60000);
+  Toast.ok('Download started.');
+  return true;
+}
 function previewAttachment(blob, name, mime){
   var url = URL.createObjectURL(blob);
   var isImage = /^image\//.test(mime || ''), isPdf = /pdf/.test(mime || '');
+  var inApp = OmBridge.available();
   var inner = isImage
     ? '<img src="' + url + '" alt="' + escapeHtml(name) + '" style="max-width:100%;max-height:65vh;border-radius:12px;display:block;margin:0 auto">'
-    : (isPdf ? '<iframe src="' + url + '" style="width:100%;height:65vh;border:0;border-radius:12px"></iframe>'
-             : '<p class="si-sub">Preview is not available for this file type.</p>');
+    : (isPdf
+        ? (inApp
+            ? '<p class="si-sub">PDF preview is not available inside the app. Tap Download, then open it from Downloads/OmessengeR.</p>'
+            : '<iframe src="' + url + '" style="width:100%;height:65vh;border:0;border-radius:12px"></iframe>')
+        : '<p class="si-sub">Preview is not available for this file type. Use Download to save it.</p>');
   if(window.ModalUI && ModalUI.open){
     ModalUI.open('<h3>' + icon('paperclip') + ' ' + escapeHtml(name) + '</h3>' + inner +
-      '<a class="btn btn-primary" href="' + url + '" download="' + escapeHtml(name) + '" style="width:100%;margin-top:12px;text-decoration:none;display:block;text-align:center">Download</a>');
+      '<button class="btn btn-primary" id="previewDownloadBtn" style="width:100%;margin-top:12px">Download</button>' +
+      '<button class="btn btn-ghost" id="previewCloseBtn" style="width:100%;margin-top:8px">Close</button>');
+    var dl = qs('#previewDownloadBtn'); if(dl) dl.addEventListener('click', function(){ omSaveBlob(blob, name); });
+    var cl = qs('#previewCloseBtn'); if(cl) cl.addEventListener('click', function(){ ModalUI.close(); });
   } else {
-    var a=document.createElement('a'); a.href=url; a.download=name; a.click();
+    omSaveBlob(blob, name);
   }
   setTimeout(function(){ URL.revokeObjectURL(url); }, 300000);
 }
@@ -3122,7 +3152,7 @@ async function downloadChatAttachment(id, forceDownload){
     }catch(e){ console.warn('[OM] attachment decrypt failed', e); Toast.err('Could not decrypt this file on this device.'); return; }
     var blob=new Blob([bytes],{type:mime});
     if(!forceDownload && (/^image\//.test(mime) || /pdf/.test(mime))){ previewAttachment(blob, label, mime); return; }
-    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=label; a.click(); setTimeout(function(){URL.revokeObjectURL(url);},60000); Toast.ok('Download complete.');
+    await omSaveBlob(blob, label);
   }catch(e){ Toast.err('Download failed or access was revoked. (Request ' + rid + ')'); }
 }
 
@@ -3157,13 +3187,8 @@ function wireChatWindowEvents(otherUser){
   if(attachBtn && picker){
     omGetFileSettings().then(function(s){ if(!s.enabled || State.user.file_sharing_allowed === false) attachBtn.style.display='none'; else attachBtn.disabled = false; });
     attachBtn.disabled = true;
-    attachBtn.addEventListener('click',async function(){
+    attachBtn.addEventListener('click',function(){
       if(State.activeUpload){ Toast.info('Wait for the current upload to finish.'); return; }
-      if(OmBridge.available()){
-        var f = await omNativePickFile();
-        if(f) await uploadChatAttachment(otherUser, f);
-        return;
-      }
       picker.click();
     });
     picker.addEventListener('change',async function(){
@@ -3201,39 +3226,6 @@ function wireChatWindowEvents(otherUser){
       Router.navigate('chats');
     });
   });
-
-  // Voice-to-text for the chat composer
-  var micBtn = qs('#micChatBtn');
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR && OmBridge.available()){
-    micBtn.addEventListener('click', async function(){
-      micBtn.classList.add('listening');
-      var text = await OmBridge.call('speechToText', {}, 15000);
-      micBtn.classList.remove('listening');
-      if(text && String(text).trim()){
-        input.value = (input.value ? input.value + ' ' : '') + String(text).trim();
-        autoGrow(input); toggleComposerMicSend(input.value, sendBtn);
-      } else Toast.err('Could not hear you — check microphone permission and try again.');
-    });
-  } else if(!SR){
-    micBtn.disabled = true; micBtn.title = 'Voice input not supported in this browser';
-    micBtn.style.opacity = '.4';
-  } else {
-    micBtn.addEventListener('click', function(){
-      var rec = new SR();
-      rec.lang = 'en-IN'; rec.interimResults = false; rec.maxAlternatives = 1;
-      micBtn.classList.add('listening');
-      rec.onresult = function(e){
-        var text = e.results[0][0].transcript;
-        input.value = (input.value ? input.value + ' ' : '') + text;
-        autoGrow(input);
-        toggleComposerMicSend(input.value, sendBtn);
-      };
-      rec.onerror = function(){ Toast.err('Could not hear you — try again.'); };
-      rec.onend = function(){ micBtn.classList.remove('listening'); };
-      try { rec.start(); } catch(e){ micBtn.classList.remove('listening'); }
-    });
-  }
 }
 
 async function decorateMessage(m, aesKey, otherUser){
@@ -3588,7 +3580,7 @@ async function handleMsgMenuAction(act, msg, otherUser){
 function openForwardModal(msg){
   var options = State.conversations.map(function(c){
     return '<div class="row" data-fwd-user="' + c.user.id + '" style="cursor:pointer">' +
-      '<div class="avatar small">' + initials(c.user.display_name || c.user.username) + '</div>' +
+      avatarHtml(c.user, { small: true }) +
       '<div class="row-body"><span class="row-name">' + escapeHtml(c.user.display_name || c.user.username) + '</span></div></div>';
   }).join('');
   ModalUI.open(
@@ -3754,7 +3746,7 @@ async function renderDiscoverResults(){
   }
   wrap.innerHTML = State.discoverResults.map(function(u){
     return '<div class="net-row">' +
-      '<div class="avatar">' + initials(u.display_name || u.username) + '</div>' +
+      avatarHtml(u) +
       '<div class="row-body"><span class="row-name">' + escapeHtml(u.display_name || u.username) +
         (u.role === 'admin' ? '<span class="role-pill">Admin</span>' : '') + '</span>' +
         '<div class="row-sub">@' + escapeHtml(u.username) + '</div></div>' +
@@ -3837,7 +3829,7 @@ function networkRowHtml(it, kind){
   // screens the actions drop to their own full-width row (see .net-actions),
   // so long names can never overlap Accept/Decline.
   return '<div class="net-row">' +
-    '<div class="avatar">' + initials(u.display_name || u.username) + '</div>' +
+    avatarHtml(u) +
     '<div class="row-body"><span class="row-name" title="' + escapeHtml(u.display_name || u.username) + '">' + escapeHtml(u.display_name || u.username) + '</span>' +
     '<div class="row-sub" title="@' + escapeHtml(u.username) + '">@' + escapeHtml(u.username) + '</div></div>' +
     '<div class="net-actions">' + actions + '</div></div>';
@@ -3912,16 +3904,21 @@ function renderSettings(){
   var u = State.user;
   qs('#contentPane').innerHTML =
     '<div class="scroll-y"><div class="settings-wrap">' +
-      '<div class="profile-hero"><div class="avatar">' + initials(u.display_name || u.username) + '</div>' +
+      '<div class="profile-hero">' + avatarHtml(u) +
         '<h2>' + escapeHtml(u.display_name || u.username) + '</h2>' +
         '<p style="color:var(--text-mute);font-size:13px">@' + escapeHtml(u.username) + (u.role === 'admin' ? ' · Admin' : '') + '</p></div>' +
       '<div class="settings-section"><h4>Profile</h4><div class="settings-card" style="padding:14px">' +
         '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
-          '<div class="avatar" id="stAvatarPreview" style="width:64px;height:64px;font-size:22px;overflow:hidden">' +
-            (u.avatar_url ? '<img src="' + escapeHtml(u.avatar_url) + '" alt="" style="width:100%;height:100%;object-fit:cover">' : initials(u.display_name || u.username)) + '</div>' +
+          avatarHtml(u, { id: 'stAvatarPreview', style: 'width:64px;height:64px;font-size:22px' }) +
           '<div style="flex:1"><button class="btn btn-ghost btn-sm" id="stAvatarPick" style="width:100%">Change profile photo</button>' +
           '<button class="btn btn-ghost btn-sm" id="stAvatarRemove" style="width:100%;margin-top:6px">Remove photo</button>' +
           '<input id="stAvatarInput" type="file" accept="image/*" hidden></div>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:12px;margin:4px 0 12px">' +
+          avatarHtml({ display_name: u.public_display_name || u.username, avatar_url: u.public_avatar_url || '' }, { style: 'width:48px;height:48px;font-size:16px' }) +
+          '<div style="flex:1"><button class="btn btn-ghost btn-sm" id="stPublicAvatarPick" style="width:100%">Public profile photo</button>' +
+          '<button class="btn btn-ghost btn-sm" id="stPublicAvatarRemove" style="width:100%;margin-top:6px">Remove public photo</button>' +
+          '<input id="stPublicAvatarInput" type="file" accept="image/*" hidden></div>' +
         '</div>' +
         '<label style="font-size:12px;color:var(--text-mute)">Display name</label>' +
         '<input id="stDisplayName" class="input-glass" style="margin:6px 0 12px;width:100%;padding:10px 12px" value="' + escapeHtml(u.display_name || '') + '">' +
@@ -4009,27 +4006,46 @@ function renderSettings(){
       Session.logout(true);
     });
   });
-  if(qs('#stAvatarPick')) qs('#stAvatarPick').addEventListener('click', function(){ qs('#stAvatarInput').click(); });
-  if(qs('#stAvatarInput')) qs('#stAvatarInput').addEventListener('change', async function(){
-    var f = this.files && this.files[0]; if(!f) return;
-    try{
-      var url = URL.createObjectURL(f), img = new Image();
-      await new Promise(function(res,rej){ img.onload=res; img.onerror=rej; img.src=url; });
-      var max=512, scale=Math.min(1,max/Math.max(img.width,img.height));
-      var c=document.createElement('canvas'); c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale);
-      c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-      var dataUrl = c.toDataURL('image/webp',0.78);
-      URL.revokeObjectURL(url);
-      var res = await api('update_profile', { avatar_url: dataUrl });
-      if(!res.ok){ Toast.err(res.message||'Could not save photo.'); return; }
-      State.user.avatar_url = dataUrl; localStorage.setItem('om_user',JSON.stringify(State.user));
-      Toast.ok('Profile photo updated.'); renderSettings();
-    }catch(e){ Toast.err('Could not read that image.'); }
-  });
-  if(qs('#stAvatarRemove')) qs('#stAvatarRemove').addEventListener('click', async function(){
-    var res = await api('update_profile', { avatar_url: '' });
-    if(res.ok){ State.user.avatar_url=''; localStorage.setItem('om_user',JSON.stringify(State.user)); Toast.ok('Photo removed.'); renderSettings(); }
-  });
+  function wireAvatarPicker(pickSel, inputSel, removeSel, profile){
+    var pick = qs(pickSel), input = qs(inputSel), remove = qs(removeSel);
+    if(pick && input) pick.addEventListener('click', function(){ input.click(); });
+    if(input) input.addEventListener('change', async function(){
+      var f = this.files && this.files[0]; this.value = ''; if(!f) return;
+      if(!/^image\//.test(f.type || '')){ Toast.err('Choose an image file.'); return; }
+      try{
+        var url = URL.createObjectURL(f), img = new Image();
+        await new Promise(function(res,rej){ img.onload=res; img.onerror=rej; img.src=url; });
+        var max = 512, scale = Math.min(1, max / Math.max(img.width, img.height));
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        var dataUrl = '';
+        try { dataUrl = c.toDataURL('image/webp', 0.82); } catch(e){}
+        if(!dataUrl || dataUrl.indexOf('data:image/') !== 0) dataUrl = c.toDataURL('image/jpeg', 0.85);
+        URL.revokeObjectURL(url);
+        Toast.info('Saving photo…');
+        var res = await api('avatar_upload', { data_url: dataUrl, profile: profile }, { timeout: 45000 });
+        if(!res.ok){ Toast.err(res.message || 'Could not save photo.'); return; }
+        var savedUrl = (res.data && res.data.avatar_url) || dataUrl;
+        if(profile === 'public') State.user.public_avatar_url = savedUrl;
+        else State.user.avatar_url = savedUrl;
+        localStorage.setItem('om_user', JSON.stringify(State.user));
+        Toast.ok('Profile photo updated.'); renderSettings();
+      }catch(e){ Toast.err('Could not read that image.'); }
+    });
+    if(remove) remove.addEventListener('click', async function(){
+      var payload = profile === 'public' ? { public_avatar_url: '' } : { avatar_url: '' };
+      var res = await api('update_profile', payload);
+      if(res.ok){
+        if(profile === 'public') State.user.public_avatar_url = ''; else State.user.avatar_url = '';
+        localStorage.setItem('om_user', JSON.stringify(State.user));
+        Toast.ok('Photo removed.'); renderSettings();
+      } else Toast.err(res.message || 'Could not remove photo.');
+    });
+  }
+  wireAvatarPicker('#stAvatarPick', '#stAvatarInput', '#stAvatarRemove', 'personal');
+  wireAvatarPicker('#stPublicAvatarPick', '#stPublicAvatarInput', '#stPublicAvatarRemove', 'public');
   qs('#saveProfileBtn').addEventListener('click', async function(){
     var dn = qs('#stDisplayName').value.trim(), ab = qs('#stAbout').value.trim();
     var payload = {
@@ -4276,7 +4292,7 @@ function renderJarvisDrawer(){
       '<button class="icon-btn" id="jarvisCloseBtn" aria-label="Close JARVIS">' + icon('x') + '</button></div>' +
     '<div class="jarvis-body" id="jarvisBody"></div>' +
     '<div class="jchip-row">' + chips.map(function(c){ return '<div class="jchip" data-jchip="' + escapeHtml(c) + '">' + c + '</div>'; }).join('') + '</div>' +
-    '<div class="jarvis-input"><button class="round-btn ghost" id="jarvisMicBtn" aria-label="Voice to text">' + icon('mic') + '</button>' +
+    '<div class="jarvis-input">' +
       '<input id="jarvisInput" placeholder="Ask JARVIS, or say &quot;send hi to alex&quot;...">' +
       '<button class="round-btn send" id="jarvisSendBtn" style="display:none" aria-label="Send to JARVIS">' + icon('send') + '</button></div>' +
   '</div>';
@@ -4288,16 +4304,13 @@ function renderJarvisDrawer(){
     qs('#jarvisInput').addEventListener('keydown', function(e){ if(e.key === 'Enter') submitJarvisInput(); });
     qs('#jarvisInput').addEventListener('input', function(){ toggleJarvisMicSend(this.value); });
     qsa('[data-jchip]').forEach(function(c){ c.addEventListener('click', function(){ handleJarvisCommand(c.dataset.jchip); }); });
-    wireJarvisMic();
   }
 }
 /** Mic shows while the box is empty; typing anything swaps it for send (WhatsApp-style) — only one is ever visible, so there's no dead disabled button sitting there. */
 function toggleJarvisMicSend(value){
   var hasText = !!value.trim();
-  var mic = qs('#jarvisMicBtn'), send = qs('#jarvisSendBtn');
-  if(!mic || !send) return;
-  mic.style.display = hasText ? 'none' : '';
-  send.style.display = hasText ? '' : 'none';
+  var send = qs('#jarvisSendBtn');
+  if(send){ send.style.display = hasText ? '' : 'none'; send.disabled = !hasText; }
 }
 function renderJarvisHistory(){
   var body = qs('#jarvisBody'); if(!body) return;
@@ -4499,32 +4512,6 @@ async function jarvisSendMessage(msgText, usernameRaw){
   if(State.activeChatUserId === target.id) renderMessagesWrap(target, true);
   loadConversations().then(renderConvListRows);
   return { text: 'Sent to ' + (target.display_name || target.username) + ': "' + msgText + '"', speak: true };
-}
-
-function wireJarvisMic(){
-  var micBtn = qs('#jarvisMicBtn');
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR && OmBridge.available()){
-    micBtn.addEventListener('click', async function(){
-      micBtn.classList.add('listening');
-      var orb = qs('#jarvisOrb'); if(orb) orb.classList.add('listening');
-      var text = await OmBridge.call('speechToText', {}, 15000);
-      micBtn.classList.remove('listening'); if(orb) orb.classList.remove('listening');
-      if(text && String(text).trim()) handleJarvisCommand(String(text).trim());
-      else Toast.err('Could not hear you — check microphone permission and try again.');
-    });
-    return;
-  }
-  if(!SR){ micBtn.disabled = true; micBtn.style.opacity = '.4'; micBtn.title = 'Voice input not supported here'; return; }
-  micBtn.addEventListener('click', function(){
-    var rec = new SR(); rec.lang = 'en-IN'; rec.interimResults = false;
-    micBtn.classList.add('listening');
-    var orb = qs('#jarvisOrb'); if(orb) orb.classList.add('listening');
-    rec.onresult = function(e){ handleJarvisCommand(e.results[0][0].transcript); };
-    rec.onerror = function(){ Toast.err('Could not hear you.'); };
-    rec.onend = function(){ micBtn.classList.remove('listening'); if(orb) orb.classList.remove('listening'); };
-    try { rec.start(); } catch(e){ micBtn.classList.remove('listening'); if(orb) orb.classList.remove('listening'); }
-  });
 }
 
 /* ---------------------------------------------------------------------------

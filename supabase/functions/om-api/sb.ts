@@ -82,6 +82,11 @@ export function objectPath(path: string): string {
   return String(path).split('/').map(encodeURIComponent).join('/');
 }
 
+/** Public URL for an object in a public bucket (avatars are public by design). */
+export function storagePublicUrl(bucket: string, path: string): string {
+  return base() + '/storage/v1/object/public/' + encodeURIComponent(bucket) + '/' + objectPath(path);
+}
+
 export async function storageUpload(bucket: string, path: string, bytes: Uint8Array, mime: string): Promise<SbResult> {
   try {
     const res = await fetch(base() + '/storage/v1/object/' + encodeURIComponent(bucket) + '/' + objectPath(path), {

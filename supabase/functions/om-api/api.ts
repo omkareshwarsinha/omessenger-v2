@@ -18,7 +18,16 @@ import {
 
 const UPLOAD_HARD_CAP = 52428800; // 50 MB
 const DEFAULT_MAX = 10485760;
-const DEFAULT_MIMES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf', 'text/plain'];
+const DEFAULT_MIMES = [
+  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif',
+  'application/pdf', 'text/plain', 'text/csv', 'application/rtf',
+  'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/zip', 'application/x-zip-compressed', 'application/x-rar-compressed',
+  'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm',
+  'video/mp4', 'video/webm', 'video/quicktime',
+];
 const VERSION = '2.0.0-github-pages';
 const bucket = () => env('FILE_STORAGE_BUCKET', 'omessenger-files');
 
@@ -101,6 +110,31 @@ function visibleProfile(viewer: any, u: any, isContact = false): any {
   return out;
 }
 
+/** The signed-in user's own row. Includes every editable profile field and
+ *  privacy setting so the settings screen survives a reload; this shape is
+ *  only ever returned to the account itself. */
+function selfProfile(u: any): any {
+  const out = publicUser(u);
+  out.display_name = u.display_name || u.username;
+  out.about = u.about || '';
+  out.avatar_url = u.avatar_url || '';
+  out.active_profile = u.active_profile === 'public' ? 'public' : 'personal';
+  out.personal_display_name = u.display_name || u.username;
+  out.personal_about = u.about || '';
+  out.personal_avatar_url = u.avatar_url || '';
+  out.public_display_name = u.public_display_name || '';
+  out.public_about = u.public_about || '';
+  out.public_avatar_url = u.public_avatar_url || '';
+  out.avatar_visibility = u.avatar_visibility || 'everyone';
+  out.about_visibility = u.about_visibility || 'everyone';
+  out.last_seen_visibility = u.last_seen_visibility || 'contacts';
+  out.online_visibility = u.online_visibility || 'contacts';
+  out.read_receipts_enabled = u.read_receipts_enabled !== false;
+  out.profile_updated_at = u.profile_updated_at || null;
+  out.email = u.email || '';
+  return out;
+}
+
 async function insertUser(row: any): Promise<[boolean, any[]]> {
   let r = await sb.insert('users', row);
   if (r.status >= 400 && /generated column|non-DEFAULT value/i.test(String(r.error))) {
@@ -165,6 +199,16 @@ async function hasAcceptedFollow(a: any, b: any): Promise<boolean> {
     'or=(and(follower_id.eq.' + enc(a) + ',following_id.eq.' + enc(b) + ',status.eq.accepted),' +
     'and(follower_id.eq.' + enc(b) + ',following_id.eq.' + enc(a) + ',status.eq.accepted))&select=id&limit=1');
   return rows.length > 0;
+}
+
+/** One query for every accepted connection of a user, used to enforce
+ *  "contacts only" profile visibility without an N+1 query per row. */
+async function contactIdsFor(userId: string): Promise<Set<string>> {
+  const [, rows] = await sb.strictQuery('follows',
+    'or=(follower_id.eq.' + enc(userId) + ',following_id.eq.' + enc(userId) + ')&status=eq.accepted&select=follower_id,following_id');
+  const out = new Set<string>();
+  for (const r of rows) out.add(r.follower_id === userId ? r.following_id : r.follower_id);
+  return out;
 }
 
 async function canMessage(a: any, b: any): Promise<boolean> {
@@ -444,7 +488,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!written) return fail('Registration failed. Please try again.', null, 200, ctx.rid);
       await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'password' });
       const token = await jwt.sign({ sub: row.id, username, role: row.role }, 0);
-      return ok({ user: publicUser(inserted[0]), token, recovery_phrase: phrase }, 'Account created.', 200, ctx.rid);
+      return ok({ user: selfProfile(inserted[0]), token, recovery_phrase: phrase }, 'Account created.', 200, ctx.rid);
     }
 
     if (A === 'login') {
@@ -461,7 +505,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (ban) return fail('Your account is banned: ' + ban, { banned: true }, 200, ctx.rid);
       await sb.update('users', 'id=eq.' + enc(user.id), { last_seen: nowIso() });
       const token = await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0);
-      return ok({ user: publicUser(user), token }, 'Welcome back.', 200, ctx.rid);
+      return ok({ user: selfProfile(user), token }, 'Welcome back.', 200, ctx.rid);
     }
 
     if (A === 'refresh' || A === 'me') {
@@ -469,7 +513,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       const token = A === 'refresh'
         ? await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0)
         : undefined;
-      return ok(A === 'refresh' ? { token, user: publicUser(user) } : { user: publicUser(user) }, '', 200, ctx.rid);
+      return ok(A === 'refresh' ? { token, user: selfProfile(user) } : { user: selfProfile(user) }, '', 200, ctx.rid);
     }
 
     if (A === 'recover') {
@@ -512,7 +556,7 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         if (ban) return fail('Your account is banned: ' + ban, { banned: true }, 200, ctx.rid);
         await sb.update('users', 'id=eq.' + enc(user.id), { last_seen: nowIso() });
         const token = await jwt.sign({ sub: user.id, username: user.username, role: user.role }, Number(user.token_version) || 0);
-        return ok({ status: 'signed_in', token, user: publicUser(user) }, 'Welcome back.', 200, ctx.rid);
+        return ok({ status: 'signed_in', token, user: selfProfile(user) }, 'Welcome back.', 200, ctx.rid);
       }
       const onboarding = await jwt.sign({
         purpose: 'google_onboarding',
@@ -561,16 +605,66 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!written) return fail('Could not create the Google-linked account.', null, 200, ctx.rid);
       await logAudit(row.id, row.id, 'terms_accepted', { version: VERSION, auth_provider: 'google' });
       const token = await jwt.sign({ sub: row.id, username, role: 'user' }, 0);
-      return ok({ status: 'created', token, user: publicUser(inserted[0]), recovery_phrase: phrase }, 'Account created. Save your recovery phrase.', 200, ctx.rid);
+      return ok({ status: 'created', token, user: selfProfile(inserted[0]), recovery_phrase: phrase }, 'Account created. Save your recovery phrase.', 200, ctx.rid);
     }
 
     // ---- profile / devices ----
+    if (A === 'avatar_upload') {
+      const user = await requireAuth(ctx);
+      const which = clean(p('profile')) === 'public' ? 'public' : 'personal';
+      const field = which === 'public' ? 'public_avatar_url' : 'avatar_url';
+      const raw = String(p('data_url') || '');
+      const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(raw);
+      if (!m) return fail('Choose a PNG, JPEG or WebP image.', null, 200, ctx.rid);
+      const mime = m[1];
+      let bytes: Uint8Array;
+      try {
+        const bin = atob(m[2].replace(/\s/g, ''));
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } catch (_) {
+        return fail('That image could not be read. Try another photo.', null, 200, ctx.rid);
+      }
+      if (!bytes.length) return fail('That image is empty.', null, 200, ctx.rid);
+      if (bytes.length > 2097152) return fail('That image is too large. Please choose a smaller photo.', null, 200, ctx.rid);
+      const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+      const path = user.id + '/' + Date.now() + '.' + ext;
+      const up = await sb.storageUpload('avatars', path, bytes, mime);
+      let url = '';
+      if (up.status >= 200 && up.status < 300) {
+        url = sb.storagePublicUrl('avatars', path);
+      } else {
+        // Storage can be temporarily unavailable. Keep profiles working with a
+        // bounded inline fallback instead of silently losing the photo.
+        if (raw.length > 700000) {
+          return fail('Photo storage is unavailable right now. Try a smaller image.', null, 200, ctx.rid);
+        }
+        url = raw;
+      }
+      const [saved] = await sb.strictUpdate('users', 'id=eq.' + enc(user.id), {
+        [field]: url, profile_updated_at: nowIso(),
+      });
+      if (!saved) {
+        if (up.status >= 200 && up.status < 300) await sb.storageDelete('avatars', path);
+        return fail('Could not save the profile photo. Please try again.', null, 200, ctx.rid);
+      }
+      return ok({ avatar_url: url, profile: which }, 'Profile photo updated.', 200, ctx.rid);
+    }
+
     if (A === 'update_profile') {
       const user = await requireAuth(ctx);
       const patch: any = {};
       for (const [k, f] of [['display_name', 'display_name'], ['about', 'about'], ['avatar_url', 'avatar_url'],
         ['public_display_name', 'public_display_name'], ['public_about', 'public_about'], ['public_avatar_url', 'public_avatar_url']]) {
-        if (ctx.body[k] !== undefined) patch[f] = clean(ctx.body[k]);
+        if (ctx.body[k] !== undefined) {
+          const value = clean(ctx.body[k]);
+          // Guard the row against multi-megabyte inline images. Real photo
+          // uploads go through avatar_upload (Supabase Storage) instead.
+          if ((f === 'avatar_url' || f === 'public_avatar_url') && value.length > 700000) {
+            return fail('That photo is too large. Use the photo picker to upload it.', null, 200, ctx.rid);
+          }
+          patch[f] = value;
+        }
       }
       for (const k of ['avatar_visibility', 'about_visibility', 'last_seen_visibility', 'online_visibility']) {
         const v = clean(p(k));
@@ -581,7 +675,8 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (active === 'personal' || active === 'public') patch.active_profile = active;
       if (!Object.keys(patch).length) return fail('Nothing to update.', null, 200, ctx.rid);
       patch.profile_updated_at = nowIso();
-      await sb.update('users', 'id=eq.' + enc(user.id), patch);
+      const [saved] = await sb.strictUpdate('users', 'id=eq.' + enc(user.id), patch);
+      if (!saved) return fail('Could not update the profile. Please try again.', null, 200, ctx.rid);
       return ok(null, 'Profile updated.', 200, ctx.rid);
     }
 
@@ -701,9 +796,10 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       const items: any[] = [];
       for (const row of (Array.isArray(r.data) ? r.data : [])) {
         const otherId = (kind === 'incoming' || kind === 'followers') ? row.follower_id : row.following_id;
+        const other = await getUser(otherId);
         items.push({
           follow_id: row.id, status: row.status, created_at: row.created_at,
-          user: publicUser(await getUser(otherId)),
+          user: visibleProfile(user, other, row.status === 'accepted'),
         });
       }
       return ok({ items }, '', 200, ctx.rid);
@@ -720,13 +816,15 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
         if (!last.has(other)) last.set(other, m);
       }
       const out: any[] = [];
+      const contacts = await contactIdsFor(user.id);
       for (const [otherId, msg] of last) {
         const other = await getUser(otherId);
         if (!other) continue;
         const unread = await sb.query('messages',
           'sender_id=eq.' + enc(otherId) + '&recipient_id=eq.' + enc(user.id) + '&read_at=is.null&select=id');
         out.push({
-          user: publicUser(other), last_message: msg,
+          user: visibleProfile(user, other, contacts.has(otherId)),
+          last_message: msg,
           unread_count: Array.isArray(unread.data) ? unread.data.length : 0,
         });
       }
@@ -1111,8 +1209,10 @@ export async function handle(ctx: ApiContext): Promise<Response | BinaryResult> 
       if (!mem.length) return fail('You are not a member of this group.', null, 200, ctx.rid);
       const r = await sb.query('group_members', 'group_id=eq.' + enc(gid) + '&status=eq.active&select=user_id,role');
       const items: any[] = [];
+      const contacts = await contactIdsFor(user.id);
       for (const m of (Array.isArray(r.data) ? r.data : [])) {
-        items.push({ id: m.user_id, role: m.role, user: publicUser(await getUser(m.user_id)) });
+        const memberUser = await getUser(m.user_id);
+        items.push({ id: m.user_id, role: m.role, user: visibleProfile(user, memberUser, contacts.has(m.user_id)) });
       }
       return ok({ members: items }, '', 200, ctx.rid);
     }
